@@ -1,0 +1,5017 @@
+---
+title: "The University of Hong Kong\n\\par\nACCT 3112 Accounting Data Management and
+  Analytics\n\\par\n2026--2027\n\\par \nFinal Project\n"
+author: |
+  Group 28
+  \tabularnewline
+  Ho Sze Wai
+  \tabularnewline
+  Li Yu Sheung
+  \tabularnewline
+  Liu Hong Kiu Anna
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: '2'
+    df_print: paged
+  pdf_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+header-includes:
+- \usepackage{float}
+- \usepackage[section]{placeins}
+- \usepackage{pdflscape}
+- \usepackage{tocloft}
+- \usepackage{needspace}
+- \setlength{\cftbeforesecskip}{9pt}
+- \setlength{\cftbeforesubsecskip}{4pt}
+- \setlength{\cftbeforetoctitleskip}{0pt}
+- \setlength{\cftaftertoctitleskip}{16pt}
+- \setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+- \setlength{\intextsep}{8pt plus 2pt minus 2pt}
+- \setlength{\floatsep}{8pt plus 2pt minus 2pt}
+- \renewcommand{\topfraction}{0.95}
+- \renewcommand{\bottomfraction}{0.90}
+- \renewcommand{\textfraction}{0.05}
+- \renewcommand{\floatpagefraction}{0.85}
+- \setcounter{topnumber}{3}
+- \setcounter{bottomnumber}{2}
+- \setcounter{totalnumber}{5}
+- \raggedbottom
+classoption: titlepage
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  warning = FALSE,
+  message = FALSE
+)
+fixest::setFixest_notes(FALSE)
+
+library(tidyverse)
+library(DBI)
+library(RPostgres)
+library(DescTools)
+library(fixest)
+library(broom)
+library(dbplyr)
+library(stargazer2)
+library(patchwork)
+library(knitr)
+library(kableExtra)
+
+```
+
+
+```{r var setting, echo = FALSE}
+first_year <- 2007L
+last_year  <- 2025L
+
+short_end  <- 3
+long_start <- 10
+
+download_data <- FALSE
+
+dir.create("tenure_results", showWarnings = FALSE)
+```
+
+
+```{r wrds connection, include = FALSE}
+if(download_data == TRUE) {
+  
+  wrds <-
+  dbConnect(
+    Postgres(),
+    host = 'wrds-pgdata.wharton.upenn.edu',
+    port = 9737,
+    sslmode = 'require',
+    dbname = 'wrds',
+    user = Sys.getenv('WRDS_USER'),
+    password = Sys.getenv('WRDS_PASSWORD')
+  )
+  
+}
+
+```
+
+
+```{r extraction: iss directors, include = FALSE}
+if(download_data == TRUE) {
+  
+  iss_raw <-
+  wrds %>%
+  tbl(dbplyr::in_schema("risk", "rmdirectors")) %>%
+  filter(
+    meetingdate >= as.Date("2007-01-01"),
+    meetingdate <= as.Date("2025-12-31")
+  ) %>%
+  select(
+    year, company_id, director_detail_id,
+    meetingdate, dirsince, cusip, classification, financial_expert
+  ) %>%
+  collect()
+  
+  iss_raw %>%
+    saveRDS("tenure_results/iss_roster_2007_2025.rds")
+  
+} else {
+  iss_raw <- 
+    readRDS("tenure_results/iss_roster_2007_2025.rds")
+  
+}
+
+```
+
+
+```{r extraction: comp funda, include = FALSE}
+if(download_data == TRUE) {
+  comp_raw <-
+  wrds %>%
+  tbl(in_schema('comp', 'funda')) %>%
+  filter(
+    fyear >= 2005,
+    fyear <= 2025,
+    datadate >= as.Date('2005-01-01'),
+    datadate <= as.Date('2025-12-31'),
+    indfmt == 'INDL',
+    datafmt == 'STD',
+    consol == 'C',
+    popsrc == 'D',
+    curcd == 'USD'
+  ) %>%
+  select(
+    gvkey, fyear, datadate, cusip, sich, 
+    at, ib, ni, oancf, 
+    dltt, dlc, ceq, csho, prcc_f,
+    act, che, lct, txp, dp, 
+    sale, rect, ppegt, xrd, capx
+  ) %>%
+  collect()
+  comp_raw %>%
+    saveRDS("tenure_results/compustat_2005_2025.rds") 
+  
+} else {
+  comp_raw <- 
+    readRDS("tenure_results/compustat_2005_2025.rds")
+  
+}
+
+```
+
+
+```{r extraction: crsp monthly ret, include = FALSE}
+if(download_data == TRUE) {
+  crsp_ret <-
+  wrds %>%
+  tbl(in_schema('crsp', 'msf_v2')) %>%
+  filter(
+    mthcaldt >= as.Date('2005-01-01'),
+    mthcaldt <= as.Date('2025-12-31')
+  ) %>%
+  select(
+    permno,
+    ret_date = mthcaldt,
+    ret = mthret,
+    delist = mthdelflg
+  ) %>%
+  collect()
+  
+  crsp_ret %>%
+    saveRDS("tenure_results/crsp_monthly_2005_2025.rds")
+  
+} else {
+  crsp_ret <- 
+    readRDS("tenure_results/crsp_monthly_2005_2025.rds")
+  
+}
+
+
+```
+
+
+```{r extraction: crsp market index, include = FALSE}
+if(download_data == TRUE) {
+  crsp_market_raw <-
+    wrds %>%
+    tbl(dbplyr::in_schema("crsp", "wrds_monthlyindexret_query")) %>%
+    filter(
+      mthcaldt >= as.Date("2005-01-01"),
+      mthcaldt <= as.Date("2025-12-31")
+    ) %>%
+    select(
+      ret_date = mthcaldt,
+      market_ret = vwretd
+    ) %>%
+    collect()
+
+  crsp_market_raw %>%
+    saveRDS("tenure_results/crsp_market_2005_2025.rds")
+
+} else {
+  crsp_market_raw <-
+    readRDS("tenure_results/crsp_market_2005_2025.rds")
+}
+
+```
+
+
+```{r extraction: crsp hist names, include = FALSE}
+if(download_data == TRUE) {
+  crsp_names <-
+  wrds %>%
+  tbl(in_schema('crsp', 'stksecurityinfohist')) %>%
+  filter(
+    secinfostartdt <= as.Date('2025-12-31'),
+    is.na(secinfoenddt) | secinfoenddt >= as.Date('2005-01-01'),
+    securitytype == 'EQTY',
+    securitysubtype == 'COM',
+    sharetype == 'NS',
+    issuertype %in% c("ACOR", "CORP"),
+    usincflg == 'Y'
+  ) %>%
+  select(
+    permno,
+    ncusip = cusip,
+    namedt = secinfostartdt,
+    nameendt = secinfoenddt
+  ) %>%
+  distinct() %>%
+  collect()
+  
+  crsp_names %>% 
+    saveRDS("tenure_results/crsp_names_2005_2025.rds")
+  
+} else {
+  crsp_names <- 
+    readRDS("tenure_results/crsp_names_2005_2025.rds")
+  
+}
+
+```
+
+
+```{r extraction: ccm, include = FALSE}
+if(download_data == TRUE) {
+  ccm <-
+  wrds %>%
+  tbl(in_schema('crsp', 'ccmxpf_lnkhist')) %>%
+  filter(
+    linktype %in% c('LC', 'LU'),
+    linkprim %in% c('C', 'P'),
+    !is.na(lpermno),
+    is.na(linkdt) | linkdt <= as.Date('2025-12-31'),
+    is.na(linkenddt) | linkenddt >= as.Date('2005-01-01')
+  ) %>%
+  select(
+    gvkey,
+    permno = lpermno,
+    linkdt,
+    linkenddt
+  ) %>%
+  distinct() %>%
+  collect()
+  
+  ccm %>%
+    saveRDS("tenure_results/ccm_links_2005_2025.rds")
+  
+} else {
+  ccm <- 
+    readRDS("tenure_results/ccm_links_2005_2025.rds")
+  
+}
+
+
+```
+
+
+
+```{r clean: iss directors, include = FALSE}
+iss_clean <- 
+  iss_raw %>% 
+  mutate(
+    meetingdate = as.Date(meetingdate),
+    meeting_year = year(meetingdate),
+    dirsince = as.integer(dirsince),
+    cusip8 = str_sub(
+      str_to_upper(str_trim(as.character(cusip))),
+      1, 8
+    ),
+    cusip8 = if_else(
+      str_length(cusip8) == 8,
+      cusip8, 
+      NA_character_
+    ),
+    tenure = if_else(
+      !is.na(dirsince) &
+        dirsince >= 1900 &
+        dirsince <= meeting_year,
+      as.numeric(meeting_year - dirsince),
+      NA_real_
+    )
+  ) %>% 
+  filter(
+    !is.na(company_id),
+    !is.na(director_detail_id),
+    !is.na(meetingdate)
+  ) %>% 
+  arrange(
+    company_id, meetingdate, director_detail_id
+  ) %>% 
+  distinct(
+    company_id, meetingdate, director_detail_id,
+    .keep_all = TRUE
+  )
+
+iss_clean <- 
+  iss_clean %>% 
+  mutate(
+    short_term = if_else(
+      tenure <= short_end,
+      1L, 0L, 
+      missing = NA_integer_
+    ),
+    mid_term = if_else(
+      tenure > short_end & tenure < long_start,
+      1L, 0L, 
+      missing = NA_integer_
+    ),
+    long_term = if_else(
+      tenure >= long_start,
+      1L, 0L, 
+      missing = NA_integer_
+    ),
+    tenure_category = case_when(
+      tenure <= short_end ~ "Short",
+      tenure > short_end & tenure < long_start ~ "Moderate",
+      tenure >= long_start ~ "Long",
+      TRUE ~ NA_character_
+    )
+  )
+
+iss_clean %>% 
+  saveRDS("tenure_results/iss_clean.rds")
+
+```
+
+
+```{r clean: iss review, include = FALSE}
+iss_snapshot <- 
+  iss_clean %>% 
+  filter(
+    meetingdate == max(meetingdate),
+    .by = c(company_id, meeting_year)
+  ) %>% 
+  distinct(
+    company_id, meeting_year, director_detail_id,
+    .keep_all = TRUE
+  ) %>% 
+  mutate(
+    classification_clean = str_to_upper(
+      str_trim(as.character(classification))
+    ),
+    independent = case_when(
+      classification_clean %in% c("I", "I-NED") ~ 1L,
+      classification_clean %in% c("E", "L", "EXEC", "NI-NED") ~ 0L,
+      TRUE ~ NA_integer_
+    )
+  )
+  
+```
+
+
+```{r clean: board cal, include = FALSE}
+board_year <- 
+  iss_snapshot %>% 
+  summarize(
+    cusip8 = first(
+      cusip8[!is.na(cusip8)],
+      default = NA_character_
+    ),
+    n_cusip = n_distinct(cusip8, na.rm = TRUE),
+    board_size = n_distinct(director_detail_id),
+    n_valid_tenure = sum(!is.na(tenure)),
+    avg_tenure = if_else(
+      n_valid_tenure > 0,
+      mean(tenure, na.rm = TRUE),
+      NA_real_
+    ),
+    median_tenure = if_else(
+      n_valid_tenure > 0, 
+      median(tenure, na.rm = TRUE),
+      NA_real_
+    ),
+    short_share = if_else(
+      n_valid_tenure > 0, 
+      mean(short_term, na.rm = TRUE),
+      NA_real_
+    ),
+    mid_share = if_else(
+      n_valid_tenure > 0, 
+      mean(mid_term, na.rm = TRUE),
+      NA_real_
+    ),
+    long_share = if_else(
+      n_valid_tenure > 0, 
+      mean(long_term, na.rm = TRUE),
+      NA_real_
+    ),
+    recent_share = if_else(
+      n_valid_tenure > 0, 
+      mean(tenure <= 1, na.rm = TRUE),
+      NA_real_
+    ),
+    n_independent = sum(
+      independent == 1L, na.rm = TRUE
+    ),
+    n_classified = sum(!is.na(independent)),
+    independence_coverage = n_classified / board_size,
+    board_independence = if_else(
+      n_classified == board_size,
+      n_independent / board_size,
+      NA_real_
+    ),
+    board_financial_expertise = if_else(
+      first(meeting_year) == 2007L,
+      NA_real_,
+      mean(coalesce(financial_expert == "Yes", FALSE))
+    ),
+    .by = c(company_id, meeting_year, meetingdate)
+  ) %>% 
+  mutate(
+    tenure_coverage = n_valid_tenure / board_size,
+    tenure_sq = avg_tenure^2,
+    board_group = case_when(
+      is.na(avg_tenure) ~ NA_character_,
+      avg_tenure <= short_end ~ "Short",
+      avg_tenure >= long_start ~ "Long",
+      TRUE ~ 'Moderate'
+    )
+  )
+
+```
+
+
+```{r clean: board refreshment prep, include = FALSE}
+previous_directors <- 
+  iss_snapshot %>% 
+  transmute(
+    company_id,
+    meeting_year = meeting_year + 1L,
+    director_detail_id,
+    was_present = TRUE
+  )
+
+refresh_data <- 
+  iss_snapshot %>% 
+  left_join(
+    previous_directors,
+    by = c("company_id", "meeting_year", "director_detail_id")
+  ) %>% 
+  mutate(
+    is_added = is.na(was_present)
+  ) %>% 
+  summarize(
+    n_added = sum(is.na(was_present)),
+    n_added_independent = sum(
+      is_added & independent == 1L,
+      na.rm = TRUE
+    ),
+    n_added_nonindependent = sum(
+      is_added & independent == 0L,
+      na.rm = TRUE
+    ),
+    n_added_unknown = sum(
+      is_added & is.na(independent)
+    ),
+    n_added_classified = sum(
+      is_added & !is.na(independent)
+    ),
+    .by = c(company_id, meeting_year)
+  )
+
+previous_boards <- 
+  board_year %>% 
+  transmute(
+    company_id,
+    meeting_year = meeting_year + 1L, 
+    prev_avg_tenure = avg_tenure,
+    prev_board_size = board_size,
+    prev_board_independence = board_independence,
+    prev_board_financial_expertise = board_financial_expertise,
+    prev_available = TRUE
+  )
+
+```
+
+
+```{r clean: board refreshment merge, include = FALSE}
+board_year <- 
+  board_year %>% 
+  left_join(
+    previous_boards,
+    by = c("company_id", "meeting_year")
+  ) %>% 
+  left_join(
+    refresh_data,
+    by = c("company_id", "meeting_year")
+  ) %>% 
+  mutate(
+    n_added = if_else(
+      coalesce(prev_available, FALSE),
+      n_added, 
+      NA_integer_
+    ),
+    n_added_independent = if_else(
+      coalesce(prev_available, FALSE),
+      n_added_independent,
+      NA_integer_
+    ),
+    n_added_nonindependent = if_else(
+      coalesce(prev_available, FALSE),
+      n_added_nonindependent,
+      NA_integer_
+    ),
+    n_added_unknown = if_else(
+      coalesce(prev_available, FALSE),
+      n_added_unknown,
+      NA_integer_
+    ),
+    n_added_classified = if_else(
+      coalesce(prev_available, FALSE),
+      n_added_classified,
+      NA_integer_
+    ),
+    refresh_rate = n_added / board_size,
+    independent_refresh_coverage = case_when(
+      is.na(n_added) ~ NA_real_,
+      n_added == 0L ~ 1,
+      TRUE ~ n_added_classified / n_added
+    ),
+    independent_refresh_rate = if_else(
+      !is.na(n_added_unknown) & n_added_unknown == 0L,
+      n_added_independent / board_size,
+      NA_real_
+    ),
+    long_board = if_else(
+      !is.na(avg_tenure),
+      as.integer(avg_tenure >= long_start),
+      NA_integer_
+    ),
+    long_board_pre = if_else(
+      !is.na(prev_avg_tenure),
+      as.integer(prev_avg_tenure >= long_start),
+      NA_integer_
+    )
+  ) %>% 
+  select(-prev_available)
+
+board_year %>% 
+  saveRDS("tenure_results/board_year.rds")
+```
+
+
+```{r clean: comp, include = FALSE}
+comp_clean <- 
+  comp_raw %>% 
+  mutate(
+    datadate = as.Date(datadate)
+  ) %>% 
+  filter(
+    !is.na(gvkey),
+    !is.na(fyear),
+    !is.na(datadate)
+  ) %>% 
+  arrange(
+    gvkey, fyear, desc(datadate)
+  ) %>% 
+  distinct(
+    gvkey, fyear, .keep_all = TRUE
+  ) %>% 
+  arrange(gvkey, fyear) %>% 
+  mutate(
+    consecutive = fyear - lag(fyear) == 1,
+    at_lag = if_else(
+      consecutive, 
+      lag(at),
+      NA_real_
+    ),
+    avg_assets = if_else(
+      at > 0 & at_lag > 0,
+      (at + at_lag) / 2,
+      NA_real_
+    ),
+    fiscal_start = if_else(
+      consecutive, 
+      lag(datadate) + days(1),
+      as.Date(NA)
+    ),
+    roa = if_else(
+      at > 0, 
+      ib / at, 
+      NA_real_
+    ),
+    roa_ni = if_else(
+      at > 0,
+      ni / at, 
+      NA_real_
+    ),
+    total_accruals = if_else(
+      avg_assets > 0, 
+      (ib - oancf) / avg_assets,
+      NA_real_
+    ),
+    abs_accruals = abs(total_accruals),
+    earnings_quality = -abs_accruals,
+    leverage = if_else(
+      at > 0 &
+        dltt >= 0 & 
+        dlc >= 0,
+      (dltt + dlc) / at,
+      NA_real_
+    ),
+    mtb = if_else(
+      ceq > 0 & csho > 0 & prcc_f > 0, 
+      (csho * prcc_f) / ceq,
+      NA_real_
+    ),
+    ln_at = log(
+      if_else(at > 0, at, NA_real_)
+    ),
+    rd_ratio = if_else(
+      at >0, 
+      xrd / at, 
+      NA_real_
+    ),
+    capx_ratio = if_else(
+      at > 0,
+      capx / at, 
+      NA_real_
+    ),
+    sic2 = as.integer(as.numeric(sich) / 100),
+    .by = gvkey
+  )
+
+comp_clean <- 
+  comp_clean %>% 
+  mutate(
+    across(
+      c(
+        roa, roa_ni, total_accruals,
+        abs_accruals, earnings_quality,
+        leverage, mtb, ln_at
+      ),
+      ~ if_else(is.finite(.x), .x, NA_real_)
+    )
+  )
+
+```
+
+```{r clean: modified jones discretionary accruals, include = FALSE}
+winsor_mj <-
+  function(x) {
+    limits <- quantile(
+      x,
+      probs = c(0.01, 0.99),
+      na.rm = TRUE
+    )
+
+    pmax(pmin(x, limits[2]), limits[1])
+  }
+
+comp_mj <-
+  comp_clean %>%
+  arrange(gvkey, fyear) %>%
+  mutate(
+    sale_lag = if_else(
+      consecutive,
+      lag(sale),
+      NA_real_
+    ),
+    rect_lag = if_else(
+      consecutive,
+      lag(rect),
+      NA_real_
+    ),
+    .by = gvkey
+  ) %>%
+  filter(
+    is.finite(at),
+    is.finite(at_lag),
+    at >= 10,
+    at_lag >= 10,
+    is.finite(ib),
+    is.finite(oancf),
+    is.finite(sale),
+    is.finite(sale_lag),
+    is.finite(rect),
+    is.finite(rect_lag),
+    is.finite(ppegt),
+    is.finite(sic2)
+  ) %>%
+  mutate(
+    mj_total_accruals =
+      (ib - oancf) / at_lag,
+
+    mj_inv_assets =
+      1 / at_lag,
+
+    mj_delta_sales =
+      (sale - sale_lag) / at_lag,
+
+    mj_delta_receivables =
+      (rect - rect_lag) / at_lag,
+
+    mj_ppe =
+      ppegt / at_lag
+  ) %>%
+  group_by(fyear) %>%
+  mutate(
+    across(
+      c(
+        mj_total_accruals,
+        mj_delta_sales,
+        mj_delta_receivables,
+        mj_ppe
+      ),
+      winsor_mj,
+      .names = "{.col}_w"
+    )
+  ) %>%
+  ungroup() %>%
+  group_by(sic2, fyear) %>%
+  filter(n() >= 15) %>%
+  group_modify(
+    ~ {
+      model <-
+        lm(
+          mj_total_accruals_w ~
+            0 + mj_inv_assets +
+            mj_delta_sales_w +
+            mj_ppe_w,
+          data = .x
+        )
+
+      b <- coef(model)
+
+      if(any(!is.finite(b))) {
+        .x %>%
+          mutate(
+            mj_discretionary_accruals = NA_real_
+          )
+      } else {
+        .x %>%
+          mutate(
+            mj_discretionary_accruals =
+              mj_total_accruals_w -
+              (
+                b["mj_inv_assets"] * mj_inv_assets +
+                b["mj_delta_sales_w"] *
+                  (
+                    mj_delta_sales_w -
+                    mj_delta_receivables_w
+                  ) +
+                b["mj_ppe_w"] * mj_ppe_w
+              )
+          )
+      }
+    }
+  ) %>%
+  ungroup() %>%
+  mutate(
+    earnings_quality_mj =
+      -abs(mj_discretionary_accruals)
+  ) %>%
+  select(
+    gvkey,
+    fyear,
+    mj_discretionary_accruals,
+    earnings_quality_mj
+  )
+
+comp_clean <-
+  comp_clean %>%
+  select(
+    -any_of(
+      c(
+        "mj_discretionary_accruals",
+        "earnings_quality_mj"
+      )
+    )
+  ) %>%
+  left_join(
+    comp_mj,
+    by = c("gvkey", "fyear"),
+    relationship = "one-to-one"
+  )
+
+comp_clean %>%
+  saveRDS("tenure_results/comp_clean.rds")
+
+```
+
+
+
+```{r clean: crsp, include = FALSE}
+crsp_clean <- 
+  crsp_ret %>% 
+  mutate(
+    ret_date = as.Date(ret_date),
+    ret_month = floor_date(
+      ret_date, unit = "month"
+    ),
+    ret = as.numeric(ret),
+    ret = if_else(
+      is.finite(ret) & ret >= -1, 
+      ret, 
+      NA_real_
+    )
+  ) %>% 
+  filter(
+    !is.na(permno),
+    !is.na(ret_date)
+  ) %>% 
+  arrange(permno, ret_date) %>% 
+  distinct(
+    permno, ret_month, 
+    .keep_all = TRUE
+  )
+
+crsp_clean %>%  
+  saveRDS("tenure_results/crsp_clean.rds")
+
+```
+
+```{r clean: crsp market, include = FALSE}
+crsp_market_clean <-
+  crsp_market_raw %>%
+  mutate(
+    ret_date = as.Date(ret_date),
+    ret_month = floor_date(
+      ret_date, unit = "month"
+    ),
+    market_ret = as.numeric(market_ret),
+    market_ret = if_else(
+      is.finite(market_ret) & market_ret >= -1,
+      market_ret,
+      NA_real_
+    )
+  ) %>%
+  filter(
+    !is.na(ret_month)
+  ) %>%
+  arrange(ret_date)
+
+stopifnot(
+  !anyDuplicated(crsp_market_clean$ret_month)
+)
+
+```
+
+```{r merge: edit crsp ncusip, include = FALSE}
+crsp_lookup <- 
+  crsp_names %>% 
+  mutate(
+    cusip8 = str_sub(
+      str_to_upper(str_trim(as.character(ncusip))),
+      1, 8
+    ),
+    namedt = as.Date(namedt),
+    nameendt = coalesce(
+      as.Date(nameendt),
+      as.Date("2099-12-31")
+    )
+  ) %>% 
+  filter(
+    !is.na(cusip8),
+    str_length(cusip8) == 8
+  ) %>% 
+  distinct(
+    cusip8, permno, namedt, nameendt
+  )
+
+```
+
+
+```{r merge: iss and crsp, include = FALSE}
+iss_crsp <- 
+  board_year %>% 
+  filter(
+    !is.na(cusip8),
+    n_cusip == 1
+  ) %>% 
+  left_join(
+    crsp_lookup,
+    by = join_by(
+      cusip8, 
+      meetingdate >= namedt,
+      meetingdate <= nameendt
+    ),
+    relationship = "many-to-many"
+  ) %>% 
+  mutate(
+    n_permno = n_distinct(permno, na.rm = TRUE),
+    .by = c(company_id, meeting_year)
+  )
+
+iss_crsp_clean <- 
+  iss_crsp %>% 
+  filter(n_permno == 1) %>% 
+  distinct(
+    company_id, meeting_year, 
+    .keep_all = TRUE
+  )
+
+```
+
+
+```{r merge: ccm prep, include = FALSE}
+ccm_lookup <- 
+  ccm %>% 
+  mutate(
+    linkdt = coalesce(
+      as.Date(linkdt),
+      as.Date("1900-01-01")
+    ),
+    linkenddt = coalesce(
+      as.Date(linkenddt),
+      as.Date("2099-12-31")
+    )
+  ) %>% 
+  distinct(
+    gvkey, permno, linkdt, linkenddt
+  )
+
+```
+
+
+```{r merge: iss crsp comp, include = FALSE}
+iss_comp <- 
+  iss_crsp_clean %>% 
+  left_join(
+    ccm_lookup,
+    by = join_by(
+      permno, 
+      meetingdate >= linkdt,
+      meetingdate <= linkenddt
+    ),
+    relationship = "many-to-many"
+  ) %>% 
+  mutate(
+    n_gvkey = n_distinct(gvkey, na.rm = TRUE),
+    .by = c(company_id, meeting_year)
+  )
+
+board_linked <- 
+  iss_comp %>% 
+  filter(n_gvkey == 1) %>% 
+  distinct(
+    company_id, meeting_year,
+    .keep_all = TRUE
+  ) %>% 
+  add_count(
+    gvkey, meeting_year,
+    name = "n_board_rows"
+  ) %>% 
+  filter(
+    n_board_rows == 1
+  ) %>% 
+  select(
+    -n_board_rows,
+    -n_permno, 
+    -n_gvkey
+  )
+
+
+board_linked %>% 
+  saveRDS("tenure_results/board_linked.rds")
+
+```
+
+
+
+```{r cal: merge for prep, include = FALSE}
+board_controls <- 
+  board_linked %>% 
+  mutate(
+    first_allowed = meetingdate - days(730),
+    last_allowed = meetingdate - days(120)
+  ) %>% 
+  left_join(
+    comp_clean %>% 
+      select(
+        gvkey, fyear, datadate, sic2, ln_at, leverage, mtb
+      ),
+    by = join_by(
+      gvkey, 
+      first_allowed <= datadate,
+      last_allowed >= datadate
+    ),
+    relationship = "many-to-many"
+  ) %>% 
+  arrange(
+    company_id, meeting_year, desc(datadate), desc(fyear)
+  ) %>% 
+  distinct(
+    company_id, meeting_year, 
+    .keep_all = TRUE
+  ) %>% 
+  transmute(
+    company_id, 
+    meeting_year, 
+    control_fyear = fyear,
+    control_datadate = datadate,
+    sic2,
+    ln_at, 
+    leverage, 
+    mtb
+  )
+
+```
+
+
+```{r cal: ROA and earnings quality, include = FALSE}
+board_future <- 
+  board_linked %>% 
+  mutate(
+    latest_fiscal_start = meetingdate %m+% years(1)
+  ) %>% 
+  left_join(
+    comp_clean %>% 
+      filter(!is.na(fiscal_start)) %>% 
+      select(
+        gvkey, fyear, datadate, fiscal_start,
+        roa, earnings_quality, abs_accruals,
+        earnings_quality_mj
+      ),
+    by = join_by(
+      gvkey,
+      meetingdate < fiscal_start,
+      latest_fiscal_start >= fiscal_start
+    ),
+    relationship = "many-to-many"
+  ) %>% 
+  arrange(
+    company_id, meeting_year, fiscal_start
+  ) %>% 
+  distinct(
+    company_id, meeting_year,
+    .keep_all = TRUE
+  ) %>% 
+  transmute(
+    company_id, 
+    meeting_year,
+    next_fyear = fyear, 
+    future_datadate = datadate,
+    future_roa = roa, 
+    future_earnings_quality = earnings_quality,
+    future_abs_accruals = abs_accruals,
+    future_earnings_quality_mj = earnings_quality_mj
+  )
+
+
+```
+
+```{r cal: after mtg 12mth ret, include = FALSE}
+return_window <- 
+  board_linked %>% 
+  select(
+    company_id, meeting_year, meetingdate, permno
+  ) %>% 
+  mutate(
+    start_month = floor_date(
+      meetingdate, unit = "month"
+    ) %m+% months(1),
+    end_month = start_month %m+% months(11)
+  )
+
+crsp_forward <- 
+  return_window %>% 
+  left_join(
+    crsp_clean %>% 
+      select(
+        permno, ret_month, ret
+      ),
+    by = join_by(
+      permno, 
+      start_month <= ret_month, 
+      end_month >= ret_month
+    ),
+    relationship = "many-to-many"
+  ) %>% 
+  summarize(
+    n_ret_months = n_distinct(
+      ret_month[!is.na(ret)]
+    ),
+    future_ret = if_else(
+      n_ret_months == 12, 
+      prod(1 + ret) - 1,
+      NA_real_
+    ),
+    .by = c(company_id, meeting_year)
+  )
+
+market_forward <-
+  return_window %>%
+  left_join(
+    crsp_market_clean %>%
+      select(
+        ret_month, market_ret
+      ),
+    by = join_by(
+      start_month <= ret_month,
+      end_month >= ret_month
+    ),
+    relationship = "many-to-many"
+  ) %>%
+  summarize(
+    n_market_months = n_distinct(
+      ret_month[!is.na(market_ret)]
+    ),
+    future_market_ret = if_else(
+      n_market_months == 12,
+      prod(1 + market_ret) - 1,
+      NA_real_
+    ),
+    .by = c(company_id, meeting_year)
+  )
+
+crsp_forward <-
+  crsp_forward %>%
+  left_join(
+    market_forward,
+    by = c("company_id", "meeting_year"),
+    relationship = "one-to-one"
+  ) %>%
+  mutate(
+    future_adj_ret = future_ret - future_market_ret
+  )
+
+```
+
+```{r merge: final dataset, include = FALSE}
+master <- 
+  board_linked %>% 
+  left_join(
+    board_controls, 
+    by = c("company_id", "meeting_year"),
+    relationship = "one-to-one"
+  ) %>% 
+  left_join(
+    board_future,
+    by = c("company_id", "meeting_year"),
+    relationship = "one-to-one"
+  ) %>% 
+  left_join(
+    crsp_forward,
+    by = c("company_id", "meeting_year"),
+    relationship = "one-to-one"
+  )
+
+master %>% 
+  saveRDS("tenure_results/master.rds")
+
+```
+
+
+```{r reg setup, echo = FALSE}
+winsor_1_99 <- 
+  function(x) {
+    Winsorize(
+      x, 
+      val = quantile(x, c(0.01, 0.99), na.rm = TRUE)
+    )
+  }
+
+safe_stargazer <-
+  function(...) {
+    output <- capture.output(
+      stargazer(...)
+    )
+
+    start <- grep("\\begin{table}", output, fixed = TRUE)
+    end <- grep("\\end{table}", output, fixed = TRUE)
+
+    if(length(start) > 0 && length(end) > 0) {
+      output <- output[start[1]:tail(end, 1)]
+    }
+
+    output <- gsub(
+      "Sic2 FE",
+      "Industry FE",
+      output,
+      fixed = TRUE
+    )
+
+    output <- gsub(
+      "Meeting_year FE",
+      "Year FE",
+      output,
+      fixed = TRUE
+    )
+
+    output <- gsub(
+      "Meeting year FE",
+      "Year FE",
+      output,
+      fixed = TRUE
+    )
+
+    output <- gsub(
+      "Gvkey FE",
+      "Firm FE",
+      output,
+      fixed = TRUE
+    )
+
+    output <- gsub(
+      "standard errors clustered by gvkey",
+      "Standard errors clustered at the firm level",
+      output,
+      fixed = TRUE
+    )
+
+    cat(output, sep = "\n")
+  }
+
+```
+
+```{r reorder regression rows, include=FALSE}
+reorder_regression_rows <- function(table_tex, labels) {
+
+  row_names <- trimws(sub("&.*$", "", table_tex))
+
+  row_names <- gsub(
+    "\\_", "_", row_names,
+    fixed = TRUE
+  )
+
+  row_ids <- vapply(
+    seq_along(labels),
+    function(i) {
+      idx <- which(
+        row_names %in% c(names(labels)[i], labels[i]) &
+          grepl("&", table_tex, fixed = TRUE)
+      )
+
+      if (length(idx) != 1L) {
+        stop(paste("Cannot locate row:", labels[i]))
+      }
+
+      idx
+    },
+    integer(1)
+  )
+
+  stopifnot(
+    !anyDuplicated(row_ids),
+    all(startsWith(
+      trimws(table_tex[row_ids + 1L]), "&"
+    )),
+    all(grepl(
+      "(", table_tex[row_ids + 1L], fixed = TRUE
+    ))
+  )
+
+  for (i in seq_along(row_ids)) {
+    table_tex[row_ids[i]] <- sub(
+      "^[^&]*",
+      paste0(" ", labels[i], " "),
+      table_tex[row_ids[i]]
+    )
+  }
+
+  row_pairs <- lapply(
+    row_ids,
+    function(i) table_tex[i + 0:1]
+  )
+
+  row_slots <- sort(row_ids)
+
+  for (i in seq_along(row_slots)) {
+    table_tex[row_slots[i] + 0:1] <- row_pairs[[i]]
+  }
+
+  table_tex
+}
+```
+
+```{r h1 reg sampling, include = FALSE}
+h1_reg <- 
+  master %>% 
+  filter(
+    tenure_coverage >= 0.8,
+    is.finite(avg_tenure),
+    is.finite(short_share),
+    is.finite(mid_share),
+    is.finite(long_share),
+    is.finite(sic2),
+    is.finite(future_roa),
+    is.finite(ln_at),
+    is.finite(leverage),
+    is.finite(mtb),
+    !is.na(board_independence),
+    !is.na(board_financial_expertise)
+  ) %>% 
+  mutate(
+    across(
+      c(future_roa, avg_tenure, ln_at, leverage, mtb),
+      winsor_1_99,
+      .names = "{.col}_w"
+    ),
+    tenure_sq_w = avg_tenure_w ^ 2
+  )
+
+```
+
+```{r h1 main regressions, include = FALSE}
+h1_linear_ind <-
+  feols(
+    future_roa_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  )
+
+h1_quad_ind <-
+  feols(
+    future_roa_w ~
+      avg_tenure_w + tenure_sq_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  )
+
+h1_linear_firm <-
+  feols(
+    future_roa_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      gvkey + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  )
+
+h1_quad_firm <-
+  feols(
+    future_roa_w ~
+      avg_tenure_w + tenure_sq_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      gvkey + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  )
+
+h1_labels <- c(
+  avg_tenure_w = "Average tenure",
+  tenure_sq_w = "Average tenure squared",
+  short_share = "Short-tenure share",
+  mid_share = "Moderate-tenure share",
+  long_share = "Long-tenure share",
+  ln_at_w = "Log assets",
+  leverage_w = "Leverage",
+  mtb_w = "Market-to-book",
+  board_independence = "Board independence",
+  board_financial_expertise = "Financial expertise"
+)
+
+safe_stargazer(
+  h1_linear_ind,
+  h1_quad_ind,
+  h1_linear_firm,
+  h1_quad_firm,
+  type = "latex",
+  title = "H1: Average Director Tenure and Future ROA",
+  dep.var.labels = "Future ROA",
+  column.labels = c(
+    "Linear Industry",
+    "Quadratic Industry",
+    "Linear Firm",
+    "Quadratic Firm"
+  ),
+  coef.rename = h1_labels,
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+```
+
+```{r h1 reg, include = FALSE}
+h1_short <- 
+  feols(
+    future_roa_w ~
+      short_share +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  )
+
+h1_mid <- 
+  feols(
+    future_roa_w ~
+      mid_share +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  )
+
+h1_long <- 
+  feols(
+    future_roa_w ~
+      long_share +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h1_reg,
+    cluster = ~gvkey
+  ) 
+
+safe_stargazer(
+  h1_short,
+  h1_mid,
+  h1_long,
+  type = "latex",
+  title = "H1: Director Tenure and Future ROA",
+  column.labels = c(
+    "Short Tenure",
+    "Moderate Tenure",
+    "Long Tenure"
+  ),
+  coef.rename = h1_labels,
+  dep.var.labels = "Future ROA",
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+
+```
+
+```{r h1 plot, include = FALSE, echo = FALSE, fig.width = 8, fig.height = 5}
+h1_cat_terms <- c(
+  "short_share",
+  "mid_share",
+  "long_share"
+)
+
+h1_cat_labels <- c(
+  "Short\n(0-3 years)",
+  "Moderate\n(4-9 years)",
+  "Long\n(10+ years)"
+)
+
+h1_category_reg <- function(term, data, fe) {
+
+  feols(
+    as.formula(
+      paste0(
+        "future_roa_w ~ ", term,
+        " + ln_at_w + leverage_w + mtb_w",
+        " + board_independence",
+        " + board_financial_expertise | ", fe
+      )
+    ),
+    data = data,
+    cluster = ~gvkey
+  )
+}
+
+h1_category_models <- function(data) {
+
+  c(
+    lapply(
+      h1_cat_terms,
+      function(term) {
+        h1_category_reg(
+          term, data, "sic2 + meeting_year"
+        )
+      }
+    ),
+    lapply(
+      h1_cat_terms,
+      function(term) {
+        h1_category_reg(
+          term, data, "gvkey + meeting_year"
+        )
+      }
+    )
+  )
+}
+
+h1_cat_common <- h1_reg
+
+repeat {
+
+  h1_cat_models <-
+    h1_category_models(h1_cat_common)
+
+  common_rows <-
+    Reduce(
+      intersect,
+      lapply(h1_cat_models, fixest::obs)
+    )
+
+  if (length(common_rows) == nrow(h1_cat_common)) {
+    break
+  }
+
+  stopifnot(length(common_rows) > 0)
+
+  h1_cat_common <-
+    h1_cat_common %>%
+    slice(common_rows)
+}
+
+stopifnot(
+  all(
+    sapply(h1_cat_models, nobs) ==
+      nrow(h1_cat_common)
+  )
+)
+
+h1_category_effect <- function(model, term, category) {
+
+  ci <- confint(
+    model,
+    parm = term,
+    level = 0.95,
+    vcov = ~gvkey
+  )
+
+  tibble(
+    Category = category,
+    Estimate = unname(coef(model)[term]) * 10,
+    Lower = ci[term, 1] * 10,
+    Upper = ci[term, 2] * 10
+  )
+}
+
+graph1_data <-
+  bind_rows(
+    lapply(seq_len(6), function(i) {
+
+      j <- (i - 1) %% 3 + 1
+
+      h1_category_effect(
+        h1_cat_models[[i]],
+        h1_cat_terms[j],
+        h1_cat_labels[j]
+      ) %>%
+        mutate(
+          Model = if_else(
+            i <= 3,
+            "Industry + Year FE",
+            "Firm + Year FE"
+          )
+        )
+    })
+  ) %>%
+  mutate(
+    Category = factor(
+      Category,
+      levels = h1_cat_labels
+    ),
+    Model = factor(
+      Model,
+      levels = c(
+        "Industry + Year FE",
+        "Firm + Year FE"
+      )
+    )
+  )
+
+p1 <-
+  ggplot(
+    graph1_data,
+    aes(x = Category, y = Estimate)
+  ) +
+  geom_col(
+    width = 0.55,
+    fill = "firebrick",
+    colour = "firebrick",
+    alpha = 0.18,
+    linewidth = 0.5
+  ) +
+  geom_hline(
+    aes(
+      yintercept = 0,
+      linetype = "Zero reference line"
+    ),
+    colour = "grey50",
+    linewidth = 0.6,
+    key_glyph = "path"
+  ) +
+  geom_errorbar(
+    aes(
+      ymin = Lower,
+      ymax = Upper,
+      colour = "95% confidence interval"
+    ),
+    width = 0.15,
+    linewidth = 1
+  ) +
+  geom_point(
+    aes(colour = "Estimated coefficient"),
+    size = 3.5
+  ) +
+  geom_text(
+    aes(
+      y = Upper,
+      label = sprintf("%+.2f pp", Estimate)
+    ),
+    vjust = -0.8,
+    colour = "firebrick",
+    fontface = "bold",
+    size = 3.2
+  ) +
+  facet_wrap(~ Model) +
+  labs(
+    title = "Director Tenure Composition and Future ROA",
+    subtitle = paste0(
+      "Separate tenure-share regressions with 95% confidence intervals\n",
+      "Estimated ROA difference per 10-percentage-point increase in tenure share"
+    ),
+    x = "Director Tenure Category",
+    y = "Estimated ROA Difference (Percentage Points)"
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "Estimated coefficient" = "firebrick",
+      "95% confidence interval" = "steelblue"
+    ),
+    breaks = c(
+      "Estimated coefficient",
+      "95% confidence interval"
+    )
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c(
+      "Zero reference line" = "dashed"
+    )
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0.1, 0.2))
+  ) +
+  guides(
+    colour = guide_legend(order = 1),
+    linetype = guide_legend(order = 2)
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      colour = "grey30"
+    ),
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.spacing = grid::unit(1, "cm"),
+    axis.text.x = element_text(size = 9),
+    legend.position = "right",
+    legend.title = element_blank(),
+    legend.text = element_text(size = 8),
+    legend.key.width = grid::unit(1, "cm")
+  )
+
+p1
+
+ggsave(
+  "tenure_results/h1_tenure_categories.png",
+  plot = p1,
+  width = 8,
+  height = 5,
+  dpi = 300
+)
+
+```
+
+```{r h1_quad plot, include = FALSE, fig.width = 8, fig.height = 5, echo = FALSE}
+# Common sample across FE specifications
+h1_common <-
+  h1_reg %>%
+  slice(fixest::obs(h1_quad_firm))
+
+h1_quad_ind_common <-
+  update(
+    h1_quad_ind,
+    data = h1_common
+  )
+
+stopifnot(
+  nobs(h1_quad_ind_common) ==
+    nobs(h1_quad_firm)
+)
+
+# Reference point and tenure range
+h1_ref <- median(h1_common$avg_tenure_w)
+
+h1_grid <-
+  seq(
+    min(h1_common$avg_tenure_w),
+    max(h1_common$avg_tenure_w),
+    length.out = 100
+  )
+
+# Function for estimated ROA difference and CI
+h1_quad_effect <- function(model, tenure_grid) {
+
+  terms <- c("avg_tenure_w", "tenure_sq_w")
+
+  b <- coef(model)[terms]
+
+  V <- vcov(model)[
+    terms, terms,
+    drop = FALSE
+  ]
+
+  X <- cbind(
+    tenure_grid - h1_ref,
+    tenure_grid^2 - h1_ref^2
+  )
+
+  tibble(
+    tenure = tenure_grid,
+
+    effect = as.numeric(X %*% b),
+
+    se = sqrt(
+      pmax(
+        0,
+        rowSums((X %*% V) * X)
+      )
+    ),
+
+    lower = effect - 1.96 * se,
+    upper = effect + 1.96 * se
+  )
+}
+
+# Combine both FE specifications
+h1_quad_data <-
+  bind_rows(
+    h1_quad_effect(
+      h1_quad_ind_common, h1_grid
+    ) %>%
+      mutate(model = "Industry + Year FE"),
+
+    h1_quad_effect(
+      h1_quad_firm, h1_grid
+    ) %>%
+      mutate(model = "Firm + Year FE")
+  ) %>%
+  mutate(
+    across(
+      c(effect, lower, upper),
+      ~ .x * 100
+    ),
+
+    model = factor(
+      model,
+      levels = c(
+        "Industry + Year FE",
+        "Firm + Year FE"
+      )
+    )
+  )
+
+# Visualization
+h1_quad_plot <-
+  ggplot(
+    h1_quad_data,
+    aes(x = tenure, y = effect)
+  ) +
+  geom_ribbon(
+    aes(
+      ymin = lower,
+      ymax = upper,
+      fill = "95% confidence interval"
+    ),
+    alpha = 0.15
+  ) +
+  geom_line(
+    aes(
+      colour = "Estimated ROA difference",
+      linetype = "Estimated ROA difference"
+    ),
+    linewidth = 1
+  ) +
+  geom_hline(
+    aes(
+      yintercept = 0,
+      colour = "Zero reference line",
+      linetype = "Zero reference line"
+    ),
+    linewidth = 0.6,
+    key_glyph = "path"
+  ) +
+  geom_vline(
+    aes(
+      xintercept = h1_ref,
+      colour = "Median director tenure",
+      linetype = "Median director tenure"
+    ),
+    linewidth = 0.7,
+    key_glyph = "path"
+  ) +
+  annotate(
+    "text",
+    x = h1_ref,
+    y = Inf,
+    label = paste0(
+      "Median: ",
+      round(h1_ref, 1),
+      " years"
+    ),
+    hjust = -0.1,
+    vjust = 1.5,
+    size = 3,
+    colour = "navy"
+  ) +
+  facet_wrap(~ model) +
+  labs(
+    title = "Average Director Tenure and Future ROA",
+    subtitle = paste0(
+      "Quadratic regression with 95% confidence intervals\n",
+      "Estimated ROA difference relative to median tenure"
+    ),
+    x = "Average Director Tenure (Years)",
+    y = "ROA Difference (Percentage Points)"
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, 30, by = 2)
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "Estimated ROA difference" = "firebrick",
+      "Median director tenure" = "navy",
+      "Zero reference line" = "grey50"
+    ),
+    breaks = c(
+      "Estimated ROA difference",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c(
+      "Estimated ROA difference" = "solid",
+      "Median director tenure" = "dashed",
+      "Zero reference line" = "dashed"
+    ),
+    breaks = c(
+      "Estimated ROA difference",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c(
+      "95% confidence interval" = "steelblue"
+    )
+  ) +
+  guides(
+    colour = guide_legend(order = 1),
+    linetype = guide_legend(order = 1),
+    fill = guide_legend(order = 2)
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      colour = "grey30"
+    ),
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank(),
+    legend.position = "right",
+    legend.title = element_blank(),
+    legend.text = element_text(size = 8),
+    legend.key.width = grid::unit(1, "cm")
+  )
+
+h1_quad_plot
+
+ggsave(
+  "tenure_results/h1_quadratic.png",
+  plot = h1_quad_plot,
+  width = 8,
+  height = 5,
+  dpi = 300
+)
+
+```
+
+```{r h2 reg model 1-4, include = FALSE}
+h2_reg <-
+  master %>%
+  filter(
+    tenure_coverage >= 0.8,
+    is.finite(avg_tenure),
+    is.finite(sic2),
+    is.finite(ln_at),
+    is.finite(leverage),
+    is.finite(mtb),
+    !is.na(board_independence),
+    !is.na(board_financial_expertise),
+    is.finite(future_earnings_quality) |
+      is.finite(future_earnings_quality_mj)
+  ) %>%
+  mutate(
+    across(
+      c(
+        avg_tenure, ln_at, leverage, mtb,
+        future_earnings_quality,
+        future_earnings_quality_mj
+      ),
+      winsor_1_99,
+      .names = "{.col}_w"
+    )
+  )
+
+h2_model <-
+  feols(
+    future_earnings_quality_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h2_reg,
+    cluster = ~gvkey
+  )
+
+h2_model_firm <-
+  feols(
+    future_earnings_quality_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      gvkey + meeting_year,
+    data = h2_reg,
+    cluster = ~gvkey
+  )
+
+h2_mj_industry <-
+  feols(
+    future_earnings_quality_mj_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h2_reg,
+    cluster = ~gvkey
+  )
+
+h2_mj_firm <-
+  feols(
+    future_earnings_quality_mj_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      gvkey + meeting_year,
+    data = h2_reg,
+    cluster = ~gvkey
+  )
+
+h2_labels <- c(
+  avg_tenure_w = "Average tenure",
+  ln_at_w = "Log assets",
+  leverage_w = "Leverage",
+  mtb_w = "Market-to-book",
+  board_independence = "Board independence",
+  board_financial_expertise = "Financial expertise"
+)
+
+safe_stargazer(
+  h2_model,
+  h2_model_firm,
+  h2_mj_industry,
+  h2_mj_firm,
+  type = "latex",
+  title = "H2 Panel A: Full Available Sample",
+  dep.var.labels = c(
+    "Total Accruals",
+    "Modified Jones"
+  ),
+  dep.var.caption = "",
+  column.labels = c(
+    "Industry FE",
+    "Firm FE",
+    "Industry FE",
+    "Firm FE"
+  ),
+  coef.rename = h2_labels,
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+```
+
+```{r h2 reg model 5-8, include = FALSE}
+h2_common <-
+  h2_reg %>%
+  filter(
+    is.finite(future_earnings_quality_w),
+    is.finite(future_earnings_quality_mj_w)
+  )
+
+h2_common_total_industry <-
+  feols(
+    future_earnings_quality_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h2_common,
+    cluster = ~gvkey
+  )
+
+h2_common_total_firm <-
+  feols(
+    future_earnings_quality_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      gvkey + meeting_year,
+    data = h2_common,
+    cluster = ~gvkey
+  )
+
+h2_common_mj_industry <-
+  feols(
+    future_earnings_quality_mj_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      sic2 + meeting_year,
+    data = h2_common,
+    cluster = ~gvkey
+  )
+
+h2_common_mj_firm <-
+  feols(
+    future_earnings_quality_mj_w ~
+      avg_tenure_w +
+      ln_at_w + leverage_w + mtb_w +
+      board_independence + board_financial_expertise |
+      gvkey + meeting_year,
+    data = h2_common,
+    cluster = ~gvkey
+  )
+
+safe_stargazer(
+  h2_common_total_industry,
+  h2_common_total_firm,
+  h2_common_mj_industry,
+  h2_common_mj_firm,
+  type = "latex",
+  title = "H2 Panel B: Common Sample",
+  dep.var.labels = c(
+    "Total Accruals",
+    "Modified Jones"
+  ),
+  dep.var.caption = "",
+  column.labels = c(
+    "Industry FE",
+    "Firm FE",
+    "Industry FE",
+    "Firm FE"
+  ),
+  coef.rename = h2_labels,
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+```
+
+```{r h2 plot, include = FALSE, echo = FALSE, fig.width = 9, fig.height = 7}
+h2_plot_models <- list(
+  h2_common_total_industry,
+  h2_common_total_firm,
+  h2_common_mj_industry,
+  h2_common_mj_firm
+)
+
+h2_plot_common <-
+  h2_common %>%
+  slice(
+    Reduce(
+      intersect,
+      lapply(h2_plot_models, fixest::obs)
+    )
+  )
+
+h2_plot_models <-
+  lapply(
+    h2_plot_models,
+    function(model) {
+      update(model, data = h2_plot_common)
+    }
+  )
+
+stopifnot(
+  all(
+    sapply(h2_plot_models, nobs) ==
+      nrow(h2_plot_common)
+  )
+)
+
+h2_ref <-
+  median(h2_plot_common$avg_tenure_w)
+
+h2_grid <-
+  seq(
+    min(h2_plot_common$avg_tenure_w),
+    max(h2_plot_common$avg_tenure_w),
+    length.out = 100
+  )
+
+h2_effect <- function(model, tenure_grid) {
+
+  term <- "avg_tenure_w"
+
+  b <- unname(coef(model)[term])
+
+  ci <- confint(
+    model,
+    parm = term,
+    level = 0.95,
+    vcov = ~gvkey
+  )
+
+  delta <- tenure_grid - h2_ref
+
+  tibble(
+    tenure = tenure_grid,
+
+    effect = b * delta,
+
+    lower = pmin(
+      ci[term, 1] * delta,
+      ci[term, 2] * delta
+    ),
+
+    upper = pmax(
+      ci[term, 1] * delta,
+      ci[term, 2] * delta
+    )
+  )
+}
+
+h2_plot_data <-
+  bind_rows(
+    h2_effect(h2_plot_models[[1]], h2_grid) %>%
+      mutate(
+        Measure = "Absolute Total Accruals",
+        Model = "Industry + Year FE"
+      ),
+
+    h2_effect(h2_plot_models[[2]], h2_grid) %>%
+      mutate(
+        Measure = "Absolute Total Accruals",
+        Model = "Firm + Year FE"
+      ),
+
+    h2_effect(h2_plot_models[[3]], h2_grid) %>%
+      mutate(
+        Measure = "Modified Jones Model",
+        Model = "Industry + Year FE"
+      ),
+
+    h2_effect(h2_plot_models[[4]], h2_grid) %>%
+      mutate(
+        Measure = "Modified Jones Model",
+        Model = "Firm + Year FE"
+      )
+  ) %>%
+  mutate(
+    across(
+      c(effect, lower, upper),
+      ~ .x * 100
+    ),
+
+    Measure = factor(
+      Measure,
+      levels = c(
+        "Absolute Total Accruals",
+        "Modified Jones Model"
+      )
+    ),
+
+    Model = factor(
+      Model,
+      levels = c(
+        "Industry + Year FE",
+        "Firm + Year FE"
+      )
+    )
+  )
+
+# Visualization
+h2_plot <-
+  ggplot(
+    h2_plot_data,
+    aes(x = tenure, y = effect)
+  ) +
+  geom_ribbon(
+    aes(
+      ymin = lower,
+      ymax = upper,
+      fill = "95% confidence interval"
+    ),
+    alpha = 0.15
+  ) +
+  geom_line(
+    aes(
+      colour = "Estimated EQ difference",
+      linetype = "Estimated EQ difference"
+    ),
+    linewidth = 1
+  ) +
+  geom_hline(
+    aes(
+      yintercept = 0,
+      colour = "Zero reference line",
+      linetype = "Zero reference line"
+    ),
+    linewidth = 0.6,
+    key_glyph = "path"
+  ) +
+  geom_vline(
+    aes(
+      xintercept = h2_ref,
+      colour = "Median director tenure",
+      linetype = "Median director tenure"
+    ),
+    linewidth = 0.7,
+    key_glyph = "path"
+  ) +
+  annotate(
+    "text",
+    x = h2_ref,
+    y = Inf,
+    label = paste0(
+      "Median: ",
+      round(h2_ref, 1),
+      " years"
+    ),
+    hjust = -0.1,
+    vjust = 1.5,
+    size = 3,
+    colour = "navy"
+  ) +
+  facet_grid(Measure ~ Model) +
+  labs(
+    title = "Director Tenure and Future Earnings Quality",
+    subtitle = paste0(
+      "Common-sample regressions with 95% confidence intervals\n",
+      "Estimated differences relative to median director tenure"
+    ),
+    x = "Average Director Tenure (Years)",
+    y = "Earnings Quality Difference (Percentage Points)"
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, 30, by = 2)
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "Estimated EQ difference" = "firebrick",
+      "Median director tenure" = "navy",
+      "Zero reference line" = "grey50"
+    ),
+    breaks = c(
+      "Estimated EQ difference",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c(
+      "Estimated EQ difference" = "solid",
+      "Median director tenure" = "dashed",
+      "Zero reference line" = "dashed"
+    ),
+    breaks = c(
+      "Estimated EQ difference",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c(
+      "95% confidence interval" = "steelblue"
+    )
+  ) +
+  guides(
+    colour = guide_legend(order = 1),
+    linetype = guide_legend(order = 1),
+    fill = guide_legend(order = 2)
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      colour = "grey30"
+    ),
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank(),
+    panel.spacing = grid::unit(0.8, "cm"),
+    legend.position = "right",
+    legend.title = element_blank(),
+    legend.text = element_text(size = 8),
+    legend.key.width = grid::unit(1, "cm")
+  )
+
+h2_ylim <- range(
+  h2_plot_data$lower,
+  h2_plot_data$upper
+)
+
+h2_total_plot <-
+  (h2_plot +
+    filter(
+      h2_plot_data,
+      Measure == "Absolute Total Accruals"
+    )) +
+  facet_wrap(~ Model, ncol = 2) +
+  coord_cartesian(ylim = h2_ylim) +
+  labs(
+    title = "Absolute Total Accruals",
+    subtitle = NULL
+  ) +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 13
+    )
+  )
+
+h2_mj_plot <-
+  (h2_plot +
+    filter(
+      h2_plot_data,
+      Measure == "Modified Jones Model"
+    )) +
+  facet_wrap(~ Model, ncol = 2) +
+  coord_cartesian(ylim = h2_ylim) +
+  labs(
+    title = "Modified Jones Model",
+    subtitle = NULL
+  ) +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 13
+    )
+  )
+
+h2_combined_plot <-
+  patchwork::wrap_plots(
+    h2_total_plot,
+    h2_mj_plot,
+    ncol = 1,
+    guides = "collect",
+    axis_titles = "collect"
+  ) +
+  patchwork::plot_annotation(
+    title = "Director Tenure and Future Earnings Quality",
+    subtitle = paste0(
+      "Common-sample regressions with 95% confidence intervals\n",
+      "Estimated differences relative to median director tenure"
+    ),
+    theme = theme(
+      plot.title = element_text(
+        hjust = 0.5,
+        face = "bold",
+        size = 15
+      ),
+      plot.subtitle = element_text(
+        hjust = 0.5,
+        size = 10,
+        colour = "grey30"
+      )
+    )
+  )
+
+h2_combined_plot <-
+  h2_combined_plot &
+  theme(
+    legend.position = "bottom",
+    legend.title = element_blank(),
+    legend.text = element_text(size = 8)
+  )
+
+h2_combined_plot
+
+ggsave(
+  "tenure_results/H2_Earnings_Quality.png",
+  plot = h2_combined_plot,
+  width = 9,
+  height = 8,
+  dpi = 300
+)
+
+```
+
+```{r h3 data, include = FALSE}
+prev_coverage <-
+  board_year %>%
+  transmute(
+    company_id,
+    meeting_year = meeting_year + 1L,
+    prev_tenure_coverage = tenure_coverage
+  )
+
+h3_data <-
+  master %>%
+  left_join(
+    prev_coverage,
+    by = c("company_id", "meeting_year"),
+    relationship = "one-to-one"
+  ) %>%
+  filter(
+    prev_tenure_coverage >= 0.8,
+    is.finite(prev_avg_tenure),
+    is.finite(independent_refresh_rate),
+    is.finite(prev_board_size),
+    prev_board_size > 0,
+    is.finite(ln_at),
+    is.finite(leverage),
+    is.finite(mtb),
+    !is.na(prev_board_independence),
+    !is.na(prev_board_financial_expertise),
+    is.finite(sic2),
+    !is.na(gvkey)
+  )
+
+```
+
+```{r h3 sampling, include = FALSE}
+h3_return_reg <-
+  h3_data %>%
+  filter(
+    is.finite(future_ret),
+    is.finite(future_adj_ret)
+  ) %>%
+  mutate(
+    across(
+      c(future_ret, future_adj_ret, prev_avg_tenure,
+        ln_at, leverage, mtb),
+      winsor_1_99,
+      .names = "{.col}_w"
+    ),
+    prev_tenure_c = prev_avg_tenure_w -
+      median(prev_avg_tenure_w)
+  )
+
+h3_roa_reg <-
+  h3_data %>%
+  filter(
+    is.finite(future_roa)
+  ) %>%
+  mutate(
+    across(
+      c(future_roa, prev_avg_tenure,
+        ln_at, leverage, mtb),
+      winsor_1_99,
+      .names = "{.col}_w"
+    ),
+    prev_tenure_c = prev_avg_tenure_w -
+      median(prev_avg_tenure_w)
+  )
+
+```
+
+```{r h3 return base reg, include = FALSE}
+h3_return_base_ind <-
+  feols(
+    future_adj_ret_w ~
+      prev_tenure_c + independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      sic2 + meeting_year,
+    data = h3_return_reg,
+    cluster = ~gvkey
+  )
+
+h3_return_base <-
+  feols(
+    future_adj_ret_w ~
+      prev_tenure_c + independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      gvkey + meeting_year,
+    data = h3_return_reg,
+    cluster = ~gvkey
+  )
+
+```
+
+```{r h3 return interaction reg, include = FALSE}
+h3_return_interaction_ind <-
+  feols(
+    future_adj_ret_w ~
+      prev_tenure_c * independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      sic2 + meeting_year,
+    data = h3_return_reg,
+    cluster = ~gvkey
+  )
+
+h3_return_interaction <-
+  feols(
+    future_adj_ret_w ~
+      prev_tenure_c * independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      gvkey + meeting_year,
+    data = h3_return_reg,
+    cluster = ~gvkey
+  )
+
+h3_labels <- c(
+  prev_tenure_c = "Prior tenure (centered)",
+  independent_refresh_rate = "Independent refreshment rate",
+  prev_board_size = "Prior board size",
+  ln_at_w = "Log assets",
+  leverage_w = "Leverage",
+  mtb_w = "Market-to-book",
+  prev_board_independence = "Prior board independence",
+  prev_board_financial_expertise = "Prior financial expertise",
+  "prev_tenure_c:independent_refresh_rate" =
+    "Prior tenure x Refreshment"
+)
+
+safe_stargazer(
+  h3_return_base_ind,
+  h3_return_interaction_ind,
+  h3_return_base,
+  h3_return_interaction,
+  type = "latex",
+  title = "H3: Independent Board Refreshment and Future Market-Adjusted Returns",
+  column.labels = c(
+    "Industry Base",
+    "Industry Interaction",
+    "Firm Base",
+    "Firm Interaction"
+  ),
+  dep.var.labels = "Market-Adjusted Returns",
+  coef.rename = h3_labels,
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+```
+
+```{r h3 roa interaction reg, include = FALSE}
+h3_roa_interaction_ind <-
+  feols(
+    future_roa_w ~
+      prev_tenure_c * independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      sic2 + meeting_year,
+    data = h3_roa_reg,
+    cluster = ~gvkey
+  )
+
+h3_roa_interaction <-
+  feols(
+    future_roa_w ~
+      prev_tenure_c * independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      gvkey + meeting_year,
+    data = h3_roa_reg,
+    cluster = ~gvkey
+  )
+
+safe_stargazer(
+  h3_roa_interaction_ind,
+  h3_roa_interaction,
+  type = "latex",
+  title = "H3: Independent Board Refreshment and Future ROA",
+  column.labels = c("Industry FE", "Firm FE"),
+  dep.var.labels = "Future ROA",
+  coef.rename = h3_labels,
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+```
+
+```{r h3 raw return interaction reg, include = FALSE}
+h3_raw_interaction_ind <-
+  feols(
+    future_ret_w ~
+      prev_tenure_c * independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      sic2 + meeting_year,
+    data = h3_return_reg,
+    cluster = ~gvkey
+  )
+
+h3_raw_interaction <-
+  feols(
+    future_ret_w ~
+      prev_tenure_c * independent_refresh_rate +
+      prev_board_size +
+      ln_at_w + leverage_w + mtb_w +
+      prev_board_independence +
+      prev_board_financial_expertise |
+      gvkey + meeting_year,
+    data = h3_return_reg,
+    cluster = ~gvkey
+  )
+
+safe_stargazer(
+  h3_raw_interaction_ind,
+  h3_raw_interaction,
+  type = "latex",
+  title = "H3: Robustness Check Using Raw Stock Returns",
+  column.labels = c("Industry FE", "Firm FE"),
+  dep.var.labels = "Future Stock Returns",
+  coef.rename = h3_labels,
+  style = "stargazer",
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+
+```
+
+```{r h3 common sample, include = FALSE}
+h3_return_common <-
+  h3_return_reg %>%
+  slice(fixest::obs(h3_return_interaction))
+
+h3_roa_common <-
+  h3_roa_reg %>%
+  slice(fixest::obs(h3_roa_interaction))
+
+h3_adj_ind_common <-
+  update(
+    h3_return_interaction_ind,
+    data = h3_return_common
+  )
+
+h3_raw_ind_common <-
+  update(
+    h3_raw_interaction_ind,
+    data = h3_return_common
+  )
+
+h3_roa_ind_common <-
+  update(
+    h3_roa_interaction_ind,
+    data = h3_roa_common
+  )
+
+```
+
+```{r h3 marginal effect function, include = FALSE}
+h3_marginal_effect <- function(model, tenure_grid) {
+
+  b <- coef(model)
+  V <- vcov(model)
+
+  term1 <- "independent_refresh_rate"
+  term2 <- "prev_tenure_c:independent_refresh_rate"
+
+  tibble(
+    tenure_c = tenure_grid,
+
+    marginal_effect =
+      b[term1] + tenure_c * b[term2],
+
+    se = sqrt(
+      V[term1, term1] +
+      tenure_c^2 * V[term2, term2] +
+      2 * tenure_c * V[term1, term2]
+    ),
+
+    lower = marginal_effect - 1.96 * se,
+    upper = marginal_effect + 1.96 * se
+  )
+}
+
+```
+
+```{r h3 return plot with CI, include = FALSE, echo = FALSE, fig.width = 8, fig.height = 4.5}
+tenure_center <-
+  median(
+    h3_return_common$prev_avg_tenure_w -
+      h3_return_common$prev_tenure_c
+  )
+
+tenure_grid <-
+  seq(
+    min(h3_return_common$prev_tenure_c),
+    max(h3_return_common$prev_tenure_c),
+    length.out = 100
+  )
+
+h3_return_plot_data <-
+  bind_rows(
+    h3_marginal_effect(
+      h3_adj_ind_common, tenure_grid
+    ) %>%
+      mutate(model = "Industry + Year FE"),
+
+    h3_marginal_effect(
+      h3_return_interaction, tenure_grid
+    ) %>%
+      mutate(model = "Firm + Year FE")
+  ) %>%
+  mutate(
+    tenure = tenure_c + tenure_center,
+
+    across(
+      c(marginal_effect, lower, upper),
+      ~ .x * 10
+    ),
+
+    model = factor(
+      model,
+      levels = c(
+        "Industry + Year FE",
+        "Firm + Year FE"
+      )
+    )
+  )
+
+h3_return_plot <-
+  ggplot(
+    h3_return_plot_data,
+    aes(x = tenure, y = marginal_effect)
+  ) +
+  geom_ribbon(
+  aes(
+    ymin = lower,
+    ymax = upper,
+    fill = "95% confidence interval"
+  ),
+  alpha = 0.15
+  ) +
+  geom_line(
+  aes(
+    colour = "Estimated marginal effect",
+    linetype = "Estimated marginal effect"
+    ),
+  linewidth = 1
+  ) +
+  geom_hline(
+  aes(
+    yintercept = 0,
+    colour = "Zero reference line",
+    linetype = "Zero reference line"
+  ),
+  linewidth = 0.6,
+  key_glyph = "path"
+  ) +
+  geom_vline(
+  aes(
+    xintercept = median(
+      h3_return_common$prev_avg_tenure_w
+    ),
+    colour = "Median director tenure",
+    linetype = "Median director tenure"
+  ),
+  linewidth = 0.7,
+  key_glyph = "path"
+) +
+  annotate(
+    "text",
+    x = median(h3_return_common$prev_avg_tenure_w),
+    y = Inf,
+    label = paste0(
+      "Median: ",
+      round(median(h3_return_common$prev_avg_tenure_w), 1),
+      " years"
+    ),
+    hjust = -0.1,
+    vjust = 1.5,
+    size = 3,
+    colour = "grey40"
+  ) +
+  geom_text(
+    data = h3_return_plot_data %>%
+      group_by(model) %>%
+      slice_max(tenure, n = 1, with_ties = FALSE) %>%
+      ungroup(),
+    aes(
+      label = sprintf(
+        "Effect: %.2f pp", marginal_effect
+      )
+    ),
+    colour = "firebrick",
+    hjust = 1.05,
+    vjust = -0.8,
+    size = 3.2
+  ) +
+  facet_wrap(~ model) +
+  labs(
+    title = "Marginal Effect of Independent Board Refreshment",
+    subtitle = paste0(
+      "Market-adjusted returns with 95% confidence intervals\n",
+      "Effect of a 10-percentage-point increase in refreshment rate"
+    ),
+    x = "Previous Average Director Tenure (Years)",
+    y = "Marginal Effect (Percentage Points)"
+  ) +
+  scale_x_continuous(
+    breaks = seq(2, 20, by = 2)
+  ) +
+  scale_colour_manual(
+  name = NULL,
+  values = c(
+    "Estimated marginal effect" = "firebrick",
+    "Median director tenure" = "navy",
+    "Zero reference line" = "grey50"
+  ),
+  breaks = c(
+    "Estimated marginal effect",
+    "Median director tenure",
+    "Zero reference line"
+  )
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c(
+      "Estimated marginal effect" = "solid",
+      "Median director tenure" = "dashed",
+      "Zero reference line" = "dashed"
+    ),
+    breaks = c(
+      "Estimated marginal effect",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c(
+      "95% confidence interval" = "steelblue"
+    )
+  ) +
+  guides(
+    colour = guide_legend(order = 1),
+    linetype = guide_legend(order = 1),
+    fill = guide_legend(order = 2)
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      colour = "grey30"
+    ),
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank()
+  )
+
+h3_return_plot
+
+ggsave(
+  "tenure_results/h3_return_marginal.png",
+  plot = h3_return_plot,
+  width = 8,
+  height = 4.5,
+  dpi = 300
+)
+
+```
+
+```{r h3 roa plot with CI, include = FALSE, echo = FALSE, fig.width = 8, fig.height = 5}
+roa_tenure_center <-
+  median(
+    h3_roa_common$prev_avg_tenure_w -
+      h3_roa_common$prev_tenure_c
+  )
+
+roa_tenure_grid <-
+  seq(
+    min(h3_roa_common$prev_tenure_c),
+    max(h3_roa_common$prev_tenure_c),
+    length.out = 100
+  )
+
+h3_roa_plot_data <-
+  bind_rows(
+    h3_marginal_effect(
+      h3_roa_ind_common, roa_tenure_grid
+    ) %>%
+      mutate(model = "Industry + Year FE"),
+
+    h3_marginal_effect(
+      h3_roa_interaction, roa_tenure_grid
+    ) %>%
+      mutate(model = "Firm + Year FE")
+  ) %>%
+  mutate(
+    tenure = tenure_c + roa_tenure_center,
+
+    across(
+      c(marginal_effect, lower, upper),
+      ~ .x * 10
+    ),
+
+    model = factor(
+      model,
+      levels = c(
+        "Industry + Year FE",
+        "Firm + Year FE"
+      )
+    )
+  )
+
+h3_roa_plot <-
+  ggplot(
+    h3_roa_plot_data,
+    aes(x = tenure, y = marginal_effect)
+  ) +
+  geom_ribbon(
+    aes(
+      ymin = lower,
+      ymax = upper,
+      fill = "95% confidence interval"
+    ),
+    alpha = 0.15
+  ) +
+  geom_line(
+    aes(
+      colour = "Estimated marginal effect",
+      linetype = "Estimated marginal effect"
+    ),
+    linewidth = 1
+  ) +
+  geom_hline(
+    aes(
+      yintercept = 0,
+      colour = "Zero reference line",
+      linetype = "Zero reference line"
+    ),
+    linewidth = 0.6,
+    key_glyph = "path"
+  ) +
+  geom_vline(
+    aes(
+      xintercept = median(
+        h3_roa_common$prev_avg_tenure_w
+      ),
+      colour = "Median director tenure",
+      linetype = "Median director tenure"
+    ),
+    linewidth = 0.7,
+    key_glyph = "path"
+  ) +
+  annotate(
+    "text",
+    x = median(h3_roa_common$prev_avg_tenure_w),
+    y = Inf,
+    label = paste0(
+      "Median: ",
+      round(median(h3_roa_common$prev_avg_tenure_w), 1),
+      " years"
+    ),
+    hjust = -0.1,
+    vjust = 1.5,
+    size = 3,
+    colour = "navy"
+  ) +
+  geom_text(
+    data = h3_roa_plot_data %>%
+      group_by(model) %>%
+      slice_max(tenure, n = 1, with_ties = FALSE) %>%
+      ungroup(),
+    aes(
+      label = sprintf(
+        "Effect: %.2f pp", marginal_effect
+      )
+    ),
+    colour = "firebrick",
+    hjust = 1.05,
+    vjust = -0.8,
+    size = 3.2
+  ) +
+  facet_wrap(~ model) +
+  labs(
+    title = "Marginal Effect of Independent Board Refreshment",
+    subtitle = paste0(
+      "Future ROA with 95% confidence intervals\n",
+      "Effect of a 10-percentage-point increase in refreshment rate"
+    ),
+    x = "Previous Average Director Tenure (Years)",
+    y = "Marginal Effect (Percentage Points)"
+  ) +
+  scale_x_continuous(
+    breaks = seq(0, 30, by = 2)
+  ) +
+  scale_colour_manual(
+    name = NULL,
+    values = c(
+      "Estimated marginal effect" = "firebrick",
+      "Median director tenure" = "navy",
+      "Zero reference line" = "grey50"
+    ),
+    breaks = c(
+      "Estimated marginal effect",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c(
+      "Estimated marginal effect" = "solid",
+      "Median director tenure" = "dashed",
+      "Zero reference line" = "dashed"
+    ),
+    breaks = c(
+      "Estimated marginal effect",
+      "Median director tenure",
+      "Zero reference line"
+    )
+  ) +
+  scale_fill_manual(
+    name = NULL,
+    values = c(
+      "95% confidence interval" = "steelblue"
+    )
+  ) +
+  guides(
+    colour = guide_legend(order = 1),
+    linetype = guide_legend(order = 1),
+    fill = guide_legend(order = 2)
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      colour = "grey30"
+    ),
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.grid.minor = element_blank(),
+    legend.position = "right",
+    legend.title = element_blank(),
+    legend.text = element_text(size = 8),
+    legend.key.width = grid::unit(1, "cm")
+  )
+
+h3_roa_plot
+
+ggsave(
+  "tenure_results/h3_future_roa.png",
+  plot = h3_roa_plot,
+  width = 8,
+  height = 5,
+  dpi = 300
+)
+
+``` 
+
+```{r h1 fiscal sensitivity, include = FALSE}
+fiscal_audit <-
+  master %>%
+  left_join(
+    comp_clean %>%
+      select(
+        gvkey,
+        next_fyear = fyear,
+        fiscal_start
+      ),
+    by = c("gvkey", "next_fyear"),
+    relationship = "many-to-one"
+  ) %>%
+  filter(!is.na(future_roa)) %>%
+  mutate(
+    fiscal_days = as.numeric(
+      future_datadate - fiscal_start
+    ) + 1
+  )
+
+abnormal_fiscal <-
+  fiscal_audit %>%
+  filter(
+    !between(fiscal_days, 350, 380)
+  ) %>%
+  distinct(company_id, meeting_year)
+
+h1_normal_fiscal <-
+  h1_common %>%
+  anti_join(
+    abnormal_fiscal,
+    by = c("company_id", "meeting_year")
+  )
+
+h1_normal_firm <-
+  update(
+    h1_quad_firm,
+    data = h1_normal_fiscal
+  )
+
+h1_normal_common <-
+  h1_normal_fiscal %>%
+  slice(fixest::obs(h1_normal_firm))
+
+h1_normal_ind <-
+  update(
+    h1_quad_ind_common,
+    data = h1_normal_common
+  )
+
+etable(
+  h1_quad_ind_common,
+  h1_normal_ind,
+  h1_quad_firm,
+  h1_normal_firm,
+  keep = c("avg_tenure_w", "tenure_sq_w")
+)
+
+```
+
+```{r h1 board quality sensitivity, include = FALSE}
+extreme_tenure_board <-
+  iss_clean %>%
+  filter(tenure > 50) %>%
+  distinct(company_id, meeting_year)
+
+h1_quality_sample <-
+  h1_common %>%
+  filter(board_size >= 5) %>%
+  anti_join(
+    extreme_tenure_board,
+    by = c("company_id", "meeting_year")
+  )
+
+h1_quality_firm <-
+  update(
+    h1_quad_firm,
+    data = h1_quality_sample
+  )
+
+h1_quality_common <-
+  h1_quality_sample %>%
+  slice(fixest::obs(h1_quality_firm))
+
+h1_quality_ind <-
+  update(
+    h1_quad_ind_common,
+    data = h1_quality_common
+  )
+
+etable(
+  h1_quad_ind_common,
+  h1_quality_ind,
+  h1_quad_firm,
+  h1_quality_firm,
+  keep = c("avg_tenure_w", "tenure_sq_w")
+)
+
+```
+
+```{r h2 nonfinancial sensitivity, include = FALSE}
+h2_nonfinancial <-
+  h2_common %>%
+  filter(
+    !is.na(sic2),
+    !between(sic2, 60, 69)
+  )
+
+h2_nf_total_industry <-
+  update(
+    h2_common_total_industry,
+    data = h2_nonfinancial
+  )
+
+h2_nf_mj_industry <-
+  update(
+    h2_common_mj_industry,
+    data = h2_nonfinancial
+  )
+
+h2_nf_total_firm <-
+  update(
+    h2_common_total_firm,
+    data = h2_nonfinancial
+  )
+
+h2_nf_mj_firm <-
+  update(
+    h2_common_mj_firm,
+    data = h2_nonfinancial
+  )
+
+# Verify identical samples across proxies
+stopifnot(
+  identical(
+    fixest::obs(h2_nf_total_industry),
+    fixest::obs(h2_nf_mj_industry)
+  ),
+
+  identical(
+    fixest::obs(h2_nf_total_firm),
+    fixest::obs(h2_nf_mj_firm)
+  )
+)
+
+# Industry + Year FE
+etable(
+  h2_common_total_industry,
+  h2_nf_total_industry,
+  h2_common_mj_industry,
+  h2_nf_mj_industry
+)
+
+# Firm + Year FE
+etable(
+  h2_common_total_firm,
+  h2_nf_total_firm,
+  h2_common_mj_firm,
+  h2_nf_mj_firm
+)
+
+```
+
+```{r h3 identifier sensitivity, include = FALSE}
+multi_gvkey <-
+  master %>%
+  group_by(company_id) %>%
+  filter(n_distinct(gvkey) > 1) %>%
+  ungroup() %>%
+  distinct(company_id)
+
+multi_company <-
+  master %>%
+  group_by(gvkey) %>%
+  filter(n_distinct(company_id) > 1) %>%
+  ungroup() %>%
+  distinct(gvkey)
+
+h3_link_sample <-
+  h3_return_common %>%
+  anti_join(
+    multi_gvkey,
+    by = "company_id"
+  ) %>%
+  anti_join(
+    multi_company,
+    by = "gvkey"
+  )
+
+h3_link_firm <-
+  update(
+    h3_return_interaction,
+    data = h3_link_sample
+  )
+
+h3_link_common <-
+  h3_link_sample %>%
+  slice(fixest::obs(h3_link_firm))
+
+h3_link_ind <-
+  update(
+    h3_adj_ind_common,
+    data = h3_link_common
+  )
+
+etable(
+  h3_adj_ind_common,
+  h3_link_ind,
+  h3_return_interaction,
+  h3_link_firm,
+  keep = c(
+    "prev_tenure_c",
+    "independent_refresh_rate"
+  )
+)
+
+```
+
+```{r h1 inverted u shape test, include = FALSE}
+h1_shape_test <- function(model, data) {
+
+  terms <- c("avg_tenure_w", "tenure_sq_w")
+
+  b <- coef(model)[terms]
+  V <- vcov(model)[terms, terms]
+
+  lower_tenure <- min(data$avg_tenure_w)
+  upper_tenure <- max(data$avg_tenure_w)
+
+  turning_point <- -b[1] / (2 * b[2])
+
+  X <- rbind(
+    c(1, 2 * lower_tenure),
+    c(1, 2 * upper_tenure)
+  )
+
+  slope <- as.numeric(X %*% b)
+
+  se <- sqrt(
+    rowSums((X %*% V) * X)
+  )
+
+  p_lower <- pnorm(
+    slope[1] / se[1],
+    lower.tail = FALSE
+  )
+
+  p_upper <- pnorm(
+    slope[2] / se[2]
+  )
+
+  tibble(
+    min_tenure = lower_tenure,
+    max_tenure = upper_tenure,
+    quadratic_coef = unname(b[2]),
+    turning_point = unname(turning_point),
+
+    turning_inside = between(
+      turning_point,
+      lower_tenure,
+      upper_tenure
+    ),
+
+    slope_lower = slope[1],
+    slope_upper = slope[2],
+    p_lower = p_lower,
+    p_upper = p_upper,
+    p_inverted_u = max(p_lower, p_upper)
+  )
+}
+
+h1_shape_results <-
+  bind_rows(
+    h1_shape_test(
+      h1_quad_ind_common,
+      h1_common
+    ) %>%
+      mutate(model = "Industry + Year FE"),
+
+    h1_shape_test(
+      h1_quad_firm,
+      h1_common
+    ) %>%
+      mutate(model = "Firm + Year FE")
+  ) %>%
+  relocate(model)
+
+print(h1_shape_results, width = Inf)
+
+```
+
+
+\clearpage
+
+# Abstract
+
+This study examines the relationship between director tenure, board refreshment and subsequent firm performance, focusing on whether an optimal balance between director experience and independence exists. Using 25,036 firm-year observations from 2,458 U.S. firms between 2007 and 2025, data from ISS, Compustat, CRSP and CCM are analyzed using Ordinary Least Squares (OLS) regression models with industry and year fixed effects (FE), followed by firm and year FE. Three aspects of firm performance are examined, including future profitability, earnings quality and stock returns. The results show that average director tenure is positively associated with future profitability and earnings quality under industry and year FE, but these relationships become statistically insignificant after controlling for firm FE. Furthermore, insufficient evidence is found to support an inverted U-shaped relationship between director tenure and future profitability. Independent board refreshment also does not significantly moderate the relationship between prior director tenure and future market-adjusted stock returns. Overall, the findings suggest that the observed associations between director tenure and firm performance may be partly explained by firm-specific characteristics rather than director tenure alone, highlighting the importance of considering firm-level differences when evaluating board effectiveness.
+
+
+# Introduction
+
+Boards of directors play an important role in corporate governance and financial performance, yet how long directors should serve remains an open question. Long-serving directors are believed to build firm-specific knowledge and relational capital that strengthen monitoring and advice (Dou et al., 2015; Xing et al., 2024), but extended service can also increase familiarity with management and entrench boards in established ways of thinking (Lun et al., 2025). This tension suggests a potential optimal balance between experience and fresh perspectives, and raises the question of whether new independent directors can enhance the effectiveness of long-serving boards. Using 25,036 firm-year observations from 2,458 U.S. firms over 2007 to 2025, we ask three questions—does average director tenure exhibit an inverted U-shaped relationship with future profitability, is average director tenure positively associated with future earnings quality, and does independent board refreshment moderate the link between prior tenure and future market-adjusted stock returns? Therefore, we develop three hypotheses and draw data from ISS, Compustat, CRSP and CCM. We further estimate OLS regressions with industry and year FE, followed by firm and year FE, clustering standard errors by firm to test our hypotheses and examine whether the observed associations persist after accounting for time-invariant firm characteristics. By jointly examining three dimensions of firm performance and comparing these fixed-effects specifications, our study provides a broader understanding of the relationship between director tenure, board refreshment and subsequent firm performance.
+
+
+# Literature Review and Hypothesis Development
+## Director Experience and Managerial Entrenchment
+
+The board of directors is responsible for monitoring management and providing strategic advice. The effectiveness of the roles of the board may be influenced by two main factors, the accumulation of firm-specific knowledge and the potential reduction in board independence.
+
+In terms of experience, longer-serving directors are generally more familiar with the firm's operations, accounting practices and strategic environment, enabling them to make more informed decisions and monitor management more effectively. Livnat et al. (2021) also highlight the benefits of board expertise and longer board tenure.
+
+However, longer board tenure may also increase directors' familiarity with management, potentially reducing their independence and willingness to challenge managerial decisions. Vafeas (2003) suggests that extended director tenure may weaken the independence of outside directors, which could reduce the effectiveness of board monitoring.
+
+Board refreshment may help address this trade-off by introducing new directors with different skills, expertise and perspectives. Dah et al. (2024) demonstrate that board refreshment is associated with more effective managerial monitoring and compensation arrangements. Moreover, the contribution of board refreshment may depend on the characteristics of newly appointed directors relative to the existing board composition (Al Dah & Dah, 2026).
+
+Taking these considerations into account, board effectiveness may depend not only on the length of director tenure but also on how boards renew their composition over time.
+
+## Hypothesis 1: Director Tenure and Firm Profitability
+
+**Research Question 1:** Is there a relationship between average director tenure and subsequent firm profitability?
+
+**Hypothesis 1 (H1):** Average director tenure is associated with future firm profitability up to a certain point, after which the relationship becomes negative.
+
+Previous studies have suggested that director tenure can pose positive impacts on firm performances. As suggested by Hillman and Dalziel (2003), directors provide human capital and relational capital to positively contribute to firm performances through higher monitoring effectiveness and better resource provision. Further, Dou et al. (2015) suggested that directors who served for longer tenures and more experienced would accumulate more firm- and industry-specific knowledge such as the company strategy and its competitive environment. These knowledge and expertise could act as human capital and allow directors to further contribute to the company.
+
+However, whether having long tenure would be beneficial for companies still remains up for debate. A study by Vafeas (2003) suggests that directors with longer tenure would lead to potentially lower independence and weaker monitoring effectiveness, which might reduce the benefits from board experience as mentioned above, and negatively impact firm profitability and performance. Another study by Huang and Hilary (2018) found an inverted U-shaped relationship between firm performance and average board tenure of outside directors, meaning that there is an optimal board tenure length. This suggests that companies with longer average directors tenure beyond the optimal tenure length would actually be harmed as the managerial entrenchment in the company outweighs the benefits brought by experienced directors. Hence, we would like to examine if there is a relationship between firm performance and average director tenure length, and whether there is an optimal tenure length for the directors to best benefit the company.
+
+## Hypothesis 2: Director Tenure and Earnings Quality
+
+**Research Question 2:** Do firms with longer average director tenure have higher subsequent earnings quality?
+
+**Hypothesis 2 (H2):** Average director tenure is positively associated with subsequent earnings quality.
+
+Prior studies have shown that more experienced directors might benefit the company through more effective monitoring of financial reporting. The study of Kohlbeck and Wang (2025) found that audit committees gain firm-related knowledge over time, which can help the directors to better understand accounting practices adopted by the company and monitor financial reporting more effectively, potentially improving earnings quality. Thus, Asad et al. (2024) stated that independent directors with moderate tenure are better at limiting real earnings management.
+
+However, monitoring effectiveness may decline over time as directors become overly familiar with management. Negative implications for earnings quality are also suggested by Asad et al. (2024) and Ismael et al. (2026). Their findings indicate that longer director tenure is associated with higher levels of real earnings management and upward earnings management. The benefits of director experience are still expected to outweigh the potential costs of entrenchment on average, despite the mixed evidence in prior literature. We therefore hypothesise that firms with longer average director tenure achieve higher subsequent earnings quality.
+
+## Hypothesis 3: Board Refreshment and Future Stock Returns
+
+**Research Question 3:** Does independent board refreshment moderate the relationship between prior average director tenure and future market-adjusted stock returns?
+
+**Hypothesis 3 (H3):** The association between independent board refreshment and future market-adjusted stock returns becomes more positive as prior average director tenure increases.
+
+In H3, we shift our focus to board dynamics, notably the impact of board refreshment on firm value. Xing et al. (2024) and Öztürk and Bağış (2026) draw on resource dependence theory, which suggests that directors with long tenure can provide firm-specific knowledge and valuable experience to the organizations. Appointing a new director to a long-serving board may further enhance firm value by introducing fresh perspectives and refreshing the board (Dah, 2025; Dah et al., 2024). However, Feng and Xiao (2022) argue that new directors may disrupt the board’s established synergy when it is deeply entrenched. Therefore, we hypothesize that the financial benefits of appointing a new director depend on the board’s prior tenure. We will examine whether board refreshment leads to higher future stock returns for companies with long-serving boards.
+
+
+# Data and Methodology
+## Data Sources and Sample Selection
+
+In order to test our hypotheses, we construct a comprehensive panel by merging four primary databases from the Wharton Research Data Services (WRDS). First, we obtain director data from the Institutional Shareholder Services (ISS) (Institutional Shareholder Services, n.d.), including meeting dates, director tenures and classifications for U.S. firms. Second, we extract firm financial fundamentals from Compustat (S&P Global Market Intelligence, n.d.) from 2005 to 2025. Third, we obtain monthly stock returns and historical security identifiers from the Center for Research in Security Prices (CRSP) (Center for Research in Security Prices, n.d.-b). Finally, we link CRSP’s permanent security identifiers (PERMNO) with Compustat’s firm identifiers (GVKEY) using the CRSP/Compustat Merged (CCM) database (Center for Research in Security Prices, n.d.-a).
+
+As for sample selection, we sample ISS director records from 2007 to 2025. We also restrict the sample to meetings that could be uniquely matched to both CRSP and Compustat. After identifier matching and data cleaning, 25,070 out of the initial 28,344 board-year observations are retained in the linked master dataset. We further require that at least 80% of directors on each board have valid tenure information, which excludes an additional 34 observations and results in a final descriptive sample of 25,036 firm-year observations across 2,458 firms. The filtered data represents an 88.3% overall sample retention rate. Furthermore, we winsorize continuous financial variables and returns at the 1st and 99th percentiles in an attempt to mitigate the influence of extreme outliers in the regression analyses.
+
+We also apply specific sample filters for each regression. For H1 and H2, we only keep firm-years where future return on assets (ROA), earnings quality and control variables are available. Moreover, we require that the board's tenure data coverage is at least 80% to ensure that the average tenure and tenure shares are calculated from a representative majority of the board. Thus, the final sample for H1 consists of 20,711 firm-year observations, while the H2 sample ranges from 17,948 to 20,863 depending on the earnings quality proxy. As for H3, we require that firms have 12-month future buy-and-hold stock returns as well as a valid prior board size available. Also, the prior year's tenure coverage is at least 80% so as to ensure that the prior board's average tenure is accurately measured. Therefore, the final sample for the H3 stock return regressions consists of 19,152 firm-year observations.
+
+Wharton Research Data Services (WRDS) was used in preparing this research report. This service and the data available thereon constitute valuable intellectual property and trade secrets of WRDS and/or its third-party suppliers.
+
+## Data Cleaning and Merging
+
+The above downloaded data are cleaned with the following approaches.
+
+### ISS Directors
+
+The ISS Directors US dataset is cleaned to ensure each director in each company is counted once in the dataset for the year only, and the latest board meeting data is being used to represent the board director composition. We have added extra columns for director tenure length in years (calculated as the difference between the meeting year extracted from the meeting date and the appointment year under the variable `dirsince`), and classified the tenure into short tenure (0-3 years as directors), moderate (4-9 years as directors) or long (10 years or above as directors). Data about financial expertise and independence of the director are also extracted directly from WRDS and cleaned. Independence is calculated when all directors can be classified as either independent or non-independent. The average, median tenure of each company at each meeting year, and the percentages of recent (less than or equal to 1 year as directors), short, moderate and long term directors each year in the company is also calculated for later calculation. Board refreshment rate and the number of  independent directors which were newly added in each year is also calculated. The `cusip` identifier is cleaned to first 8 digits only for future merging.
+
+In case for any data which have invalid appointment years (before 1900 or in the future), these data were only kept for calculating board size, but eliminated for tenure length calculation in order to not underestimate the tenure length. When calculating the board refreshment rate, if the record for the board of the previous year is missing, the number for newly added directors are set to NA to prevent 100% board refreshment rate.
+
+### Compustat and CRSP data
+
+The Compustat Fundamental annual financial data are cleaned by removing all records with missing identifiers, fiscal years or reporting dates. Only records with the latest reporting date will be kept for duplicated data for a firm in the same year. Following the basic cleaning, financial indicators are calculated as shown in Appendix 1.
+
+Invalid results from financial ratios calculations or non-finite values are treated as NA while the other valid data of the firm in the year is still kept.
+
+For the CRSP data, all records without PERMNO identifier or return date are filtered. Also, only the earliest record for any return record with duplicated months would be kept in the cleaned dataset. Data with non-finite values or returns below -100% would be classified as NA but not fully removed from the cleaned dataset.
+
+After basic cleaning and calculation of Compustat and CRSP, the ISS Directors US data cleaned would be merged to the CRSP historical security information with the cleaned, 8-digit CUSIP identifiers. Companies with multiple unique PERMNO matches are excluded. Then, the ISS directors-CRSP data is further merged with the CCM data, using PERMNO as the identifier to obtain the corresponding GVKEY identifiers. The CCM data are briefly cleaned to ensure the date is only within a possible range. Observations with multiple GVKEY identifiers for each company in the year are excluded, and this cleaned data is merged with Compustat data using GVKEY as the identifier.
+
+To ensure that the financial data are matched correctly with the board meeting dates, the latest financial data with a fiscal year ending between 120 and 730 days before the board meeting are used for calculating the control variables. For future ROA and earnings quality, the financial data from the first fiscal year starting after the board meeting are used, given that the fiscal year starts within 12 months after the meeting. As for future stock returns, the monthly returns for the 12 complete months following the month of the board meeting are used for calculation.
+
+### Financial Data Alignment and Merging
+
+After the cleaning and merging process above, financial data are further merged to the board information with the meeting date of the board.  Control variables which would be introduced in the later part are selected from the data, with a limit of only financial data lying within 120 days to 730 days before the meeting date is selected. This is to ensure companies without recent fiscal year-end data to be still included, while excluding data that are too close to the board meetings and might not be available by the meeting time. For any data that multiple financial records are available for the period, only data with the latest reporting date is kept for each meeting year.
+
+For future ROA and earnings quality, we are keeping the financial records in which fiscal years start within one year after the board meeting date, ensuring that a valid financial relationship from the board meetings is examined. Only the financial records with the earliest fiscal year starting date are kept in case of multiple records.  The corresponding ROA, earnings quality, absolute accruals and earnings quality captured in the Modified Jones Model are extracted for later regression analysis.
+
+For future stock returns, the CRSP monthly return data are merged with the board meeting data with PERMNO as the identifier. The data collected are the 12-month monthly returns record starting from the next month following the board meeting. Any company which has any of its 12-month stock return missing would be treated as NA for its future return calculation to ensure the calculation of future stock return is based on a complete 12-month period. The compounded buy-and-hold return for 12 months after meeting for each company is then calculated.
+
+Finally, the financial control variables, future ROA and earnings quality, and future stock returns are merged with the previously cleaned dataset of ISS Director-CRSP-Compustat, using the `company_id` from ISS Directors and meeting year as the identifier. All records are matched with a one-to-one relationship to ensure only one observation present in the final master dataset for each meeting year.
+
+## Variable Definitions
+
+### Dependent Variables
+
+Three aspects of firm performance are examined in this study, including profitability, earnings quality and stock returns. For H1, ROA is used to measure firm profitability. It is calculated by dividing income before extraordinary items by total assets at the fiscal year-end. This measure reflects the ability of a firm to generate earnings from its assets.
+
+For H2, earnings quality is measured using two proxies, namely the negative absolute value of total accruals and the negative absolute value of discretionary accruals estimated under the Modified Jones Model (Dechow et al., 1995). For the first measure, total accruals are calculated by subtracting operating cash flow from income before extraordinary items and scaling the result by average total assets. For the second measure, normal accruals are estimated using industry-year regressions under the Modified Jones Model. At least 15 observations are required in each industry-year group. Changes in revenue, changes in receivables and property, plant and equipment are accounted for in the model and scaled by lagged total assets. Discretionary accruals are then calculated as the difference between scaled total accruals and estimated normal accruals. We take the negative absolute value of both accrual measures because larger absolute accruals may indicate lower financial reporting quality. A higher value therefore indicates a smaller accrual magnitude and is interpreted as better earnings quality.
+
+For H3, future stock returns are calculated by compounding monthly stock returns over the 12-month period beginning the month after the board meeting. Market-adjusted returns are used to account for overall market movements. This measure is calculated by subtracting the compounded market return from the compounded stock return over the same period. Raw stock returns are also retained as an alternative robustness measure.
+
+### Independent Variables
+
+In our study, average director tenure serves as the main independent variable. Individual director tenure is measured by the number of years a director has served on the board and average director tenure is calculated using only directors with valid tenure information within each firm-year observation. For H1, we include the squared term of average director tenure to examine the potential non-linear relationship between director tenure and firm profitability. We also classify directors into three categories, which are short (0-3 years), moderate (4-9 years), and long tenure (10 years or above) to further examine board tenure composition. The proportion of directors in each category is calculated by dividing the number of directors in that category by the total number of directors with valid tenure information. This classification reflects the potential trade-off between the accumulation of firm-specific knowledge and the risk of managerial entrenchment discussed in Section 3.1. Notably for H3, we use the prior average director tenure to capture the tenure characteristics of the board before the current year's refreshment.
+
+### Moderating Variable
+
+In H3, board refreshment is used as the moderating variable. New directors are identified by comparing the board composition of the current year with that of the previous year. Board refreshment is measured using the independent refreshment rate. It is calculated by dividing the number of newly added independent directors by the board size of the current year. An interaction term between the centered prior average director tenure and the independent refreshment rate is also included. We add this term to examine whether board refreshment moderates the relationship between prior director tenure and future stock returns. Prior average director tenure is centered by subtracting its sample median to facilitate the interpretation of the interaction term.
+
+### Control Variables
+
+We include several firm-level and board-level control variables to account for other financial characteristics and governance structures that might also influence firm performance. For H3, prior board characteristics are used to capture the governance structure before board refreshment occurs. The below table provides the definitions and purposes of these control variables.
+
+\begin{center}
+\small
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}p{0.20\linewidth}p{0.27\linewidth}p{0.30\linewidth}p{0.15\linewidth}@{}}
+\toprule
+\textbf{Control Variable} & \textbf{Definition} & \textbf{Purpose} & \textbf{Applicable Hypotheses} \\
+\midrule
+Firm Size & Natural logarithm of total assets & Controls for differences in firm scale & H1, H2, H3 \\
+Leverage & Total short-term and long-term debt divided by total assets & Controls for financial risk and capital structure & H1, H2, H3 \\
+Market-to-Book Ratio (MTB) & Market value of equity divided by book value of equity & Controls for growth opportunities and market valuation & H1, H2, H3 \\
+Board Independence & Proportion of independent directors on the board & Controls for board monitoring capacity & H1, H2 \\
+Board Financial Expertise & Proportion of directors identified by ISS as financial experts & Controls for financial knowledge and monitoring capabilities & H1, H2 \\
+Prior Board Size & Number of directors on the previous year's board & Controls for differences in initial board size & H3 \\
+Prior Board Independence & Board independence in the preceding year & Controls for prior board monitoring capacity & H3 \\
+Prior Board Financial Expertise & Board financial expertise in the preceding year & Controls for prior financial monitoring capabilities & H3 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+## Regression Models
+
+We estimate OLS regression models for H1, H2 and H3 under two specifications, which are Industry FE and Firm FE. In all equations below, $i$ indexes firms, $t$ indexes years, $\delta_t$ represents year FE, $\alpha_i$ denotes the applicable industry or firm FE, and $\varepsilon_{i,t}$ is the error term. Also, standard errors are clustered at the firm level across all regression models.
+
+### Regression Models for H1
+
+We first estimate a linear regression model to examine the relationship between average director tenure and future profitability:
+
+$$
+\begin{aligned} FutureROA_{i,t+1}={}&\beta_0+\beta_1 AvgTenure_{i,t}\\
+&+\gamma Controls_{i,t}\\
+&+\delta_t+\alpha_i+\varepsilon_{i,t} \end{aligned}
+$$
+
+We also examine the tenure composition of the board by estimating the following model to see how the proportion of directors with short, moderate and long tenure is associated with future profitability:
+
+$$
+\begin{aligned} FutureROA_{i,t+1}={}&\beta_0+\beta_1 TenureShare_{i,t}\\
+&+\gamma Controls_{i,t}\\
+&+\delta_t+\alpha_i+\varepsilon_{i,t} \end{aligned}
+$$
+
+where $FutureROA_{i,t+1}$ is the ROA in the first fiscal year starting after the board meeting. TenureShare is substituted in three separate regressions with `short_share` (tenure $\leq 3$ years), `mid_share` (tenure 4-9 years), and `long_share` (tenure $\geq 10$ years), and Controls include the natural log of total assets (`ln_at`), leverage, MTB, board independence and board financial expertise.
+
+To further test for a potential non-linear relationship, we run a quadratic regression using average director tenure:
+
+$$
+\begin{aligned} FutureROA_{i,t+1}={}&\beta_0+\beta_1 AvgTenure_{i,t}\\
+&+\beta_2 AvgTenure_{i,t}^{2}\\
+&+\gamma Controls_{i,t}\\
+&+\delta_t+\alpha_i+\varepsilon_{i,t} \end{aligned}
+$$
+
+If H1 holds, we expect a concave relationship between average director tenure and future ROA. We also expect the coefficient on the linear tenure term ($\beta_1$) to be positive and the coefficient on the squared tenure term ($\beta_2$) should be negative, which would mean that the benefits of tenure diminish and eventually reverse after a certain optimal point. To support an inverted U-shaped relationship, the estimated turning point should also fall within the observed tenure range with a positive slope at the lower end and a negative slope at the upper end.
+
+### Regression Models for H2
+
+We use a linear FE model to test whether longer average tenure is associated with higher earnings quality. We measure earnings quality using two proxies, including the negative absolute value of total accruals and the negative absolute value of discretionary accruals estimated from the Modified Jones Model. The model is specified as:
+
+$$
+\begin{aligned} EarningsQuality_{i,t+1}={}&\beta_0+\beta_1 AvgTenure_{i,t}\\
+&+\gamma Controls_{i,t}\\
+&+\delta_t+\alpha_i+\varepsilon_{i,t} \end{aligned}
+$$
+
+If H2 holds, we expect the coefficient on average director tenure ($\beta_1$) to be positive, which means that longer-tenured boards are associated with higher future earnings quality. Both proxies are examined using their respective available samples and a common sample in order to assess whether the findings are sensitive to differences in sample composition.
+
+### Regression Models for H3
+
+We examine 12-month future market-adjusted stock returns to test whether adding new independent directors benefits long-serving boards more. We measure board refreshment using the independent refreshment rate, which is the number of newly added independent directors divided by the current board size as defined in Section 4.3.3. We use the prior year's average tenure (`prev_avg_tenure`) to capture the existing board's experience. In addition to a baseline model without the interaction term, the interaction model is specified as:
+
+$$
+\begin{aligned} FutureRet_{i,t+1}={}&\beta_0+\beta_1 PrevTenure^c_{i,t}\\
+&+\beta_2 Refreshment_{i,t}\\
+&+\beta_3(PrevTenure^c_{i,t}\times Refreshment_{i,t})\\
+&+\gamma Controls_{i,t}\\
+&+\delta_t+\alpha_i+\varepsilon_{i,t} \end{aligned}
+$$
+
+where $PrevTenure^c$ represents prior average director tenure centered at the sample median and $Refreshment$ represents the independent refreshment rate. Controls include firm size, leverage, MTB, prior board size, prior board independence and prior board financial expertise.
+
+If H3 holds, we expect the coefficient on the interaction term ($\beta_3$) to be positive, which means that the association between independent board refreshment and future market-adjusted stock returns becomes more positive as prior average director tenure increases.
+
+
+\Needspace{2.2in}
+
+# Descriptive Statistics and Data Visualization
+
+```{r desc data prep, include = FALSE}
+desc_data <-
+  master %>%
+  filter(
+    tenure_coverage >= 0.8,
+    is.finite(avg_tenure)
+  ) %>%
+  mutate(
+    refreshment_rate = refresh_rate
+  )
+```
+
+## Summary Statistics
+
+```{r desc sample overview, echo = FALSE}
+desc_data %>%
+  summarise(
+    Observations = n(),
+    Firms = n_distinct(gvkey),
+    `First Year` = min(meeting_year),
+    `Last Year` = max(meeting_year)
+  ) %>%
+  mutate(
+    across(c(Observations, Firms),
+           ~ format(.x, big.mark = ",", scientific = FALSE, trim = TRUE))
+  ) %>%
+  kable(
+    caption = "Overview of the Descriptive Sample",
+    booktabs = TRUE
+  ) %>%
+  kable_styling(
+    latex_options = "hold_position",
+    font_size = 9
+  )
+```
+
+```{r desc summary statistics, echo = FALSE}
+desc_vars <- c(
+  avg_tenure = "Average Director Tenure",
+  prev_avg_tenure = "Prior Average Tenure",
+  short_share = "Short Tenure Share",
+  mid_share = "Moderate Tenure Share",
+  long_share = "Long Tenure Share",
+  board_size = "Board Size",
+  prev_board_size = "Prior Board Size",
+  n_added = "Number of New Directors",
+  refreshment_rate = "Board Refreshment Rate",
+  independent_refresh_rate = "Independent Refreshment Rate",
+  board_independence = "Board Independence",
+  board_financial_expertise = "Board Financial Expertise",
+  prev_board_independence = "Prior Board Independence",
+  prev_board_financial_expertise = "Prior Board Expertise",
+  future_roa = "Future ROA",
+  future_earnings_quality = "Earnings Quality (TA)",
+  future_earnings_quality_mj = "Earnings Quality (MJ)",
+  future_ret = "Future Raw Returns",
+  future_adj_ret = "Market-Adjusted Returns",
+  ln_at = "Firm Size (Log Assets)",
+  leverage = "Leverage",
+  mtb = "Market-to-Book Ratio"
+)
+
+summary_stats <-
+  desc_data %>%
+  select(all_of(names(desc_vars))) %>%
+  pivot_longer(
+    everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  filter(is.finite(Value)) %>%
+  summarise(
+    N      = n(),
+    Mean   = mean(Value),
+    SD     = sd(Value),
+    Min    = min(Value),
+    P25    = quantile(Value, 0.25),
+    Median = median(Value),
+    P75    = quantile(Value, 0.75),
+    Max    = max(Value),
+    .by = Variable
+  ) %>%
+  arrange(match(Variable, names(desc_vars))) %>%
+  mutate(
+    Variable = unname(desc_vars[Variable])
+  )
+
+summary_stats %>%
+  mutate(
+    N = format(N, big.mark = ",", scientific = FALSE, trim = TRUE)
+  ) %>%
+  kable(
+    format = "latex",
+    digits = 3,
+    format.args = list(big.mark = ","),
+    caption = "Summary Statistics of Key Variables",
+    booktabs = TRUE,
+    longtable = FALSE
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position", "scale_down"),
+    font_size = 8
+  )
+```
+
+\FloatBarrier
+
+The number of observations and firms included in the sample is shown in Table 1. In total, 25,036 firm-year observations across 2,458 firms are covered. The sample period is set from 2007 to 2025. This timeframe corresponds to the coverage of the ISS director data collected for this study. As described in Section 4.1, the descriptive sample is restricted to firm-year observations with at least 80% coverage of director tenure information. The sample sizes of subsequent regression analyses vary depending on the availability of the relevant dependent variables and control variables, as well as hypothesis-specific sample requirements.
+
+As presented in Table 2, an average director tenure of 8.735 years is observed, with a standard deviation (SD) of 3.799 years. In terms of board composition, classified board members are distributed across short, moderate and long tenure groups. On average, the groups account for 28.8%, 36.1% and 35.1% of the board respectively. An average board size of approximately 9.5 directors is also recorded. An average of 80.6% of board seats are held by independent directors. Furthermore, 24.2% of board members are classified as having financial expertise.
+
+For board refreshment, an average of 0.824 new directors are appointed each year. The average refreshment rate is 8.35%. A median refreshment rate of 7.7% is also observed, which indicates that board renewal is relatively modest in a typical firm-year observation.
+
+\Needspace{6in}
+
+## Distribution and Trends
+
+### Distribution of Average Director Tenure
+
+```{r desc tenure distribution, echo=FALSE, fig.width=7, fig.height=4.5, out.width="100%", fig.align="center", fig.pos="H", fig.cap="Distribution of average director tenure across firm-year observations"}
+desc_tenure_plot <-
+  desc_data %>%
+  ggplot(aes(x = avg_tenure)) +
+  geom_histogram(
+    binwidth = 1,
+    boundary = 0,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = median(desc_data$avg_tenure),
+    color = "firebrick",
+    linetype = "dashed",
+    linewidth = 0.8
+  ) +
+  annotate(
+    "text",
+    x = median(desc_data$avg_tenure) + 0.5,
+    y = Inf,
+    label = paste0(
+      "Median: ",
+      round(median(desc_data$avg_tenure), 2),
+      " years"
+    ),
+    color = "firebrick",
+    hjust = 0,
+    vjust = 1.5,
+    size = 3.5
+  ) +
+  labs(
+    title = "Distribution of Average Director Tenure",
+    x = "Average Director Tenure (Years)",
+    y = "Number of Firm-Year Observations"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    )
+  )
+
+desc_tenure_plot
+```
+
+As shown in Figure 1, a unimodal and positively skewed distribution is observed for average director tenure. The mean is 8.735 years and the median is 8.222 years. For the middle 50% of firm-year observations, average director tenure falls between 6.167 and 10.727 years. A relatively long right tail is also present, reaching a maximum average tenure of 31 years.
+
+```{r desc tenure group, echo = FALSE}
+desc_data %>%
+  mutate(
+    board_group = factor(
+      board_group,
+      levels = c("Short", "Moderate", "Long")
+    )
+  ) %>%
+  count(
+    board_group,
+    name = "Observations"
+  ) %>%
+  mutate(
+    Percentage = scales::percent(
+      Observations / sum(Observations),
+      accuracy = 0.1
+    )
+  ) %>%
+  kable(
+    col.names = c(
+      "Board Tenure Category",
+      "Observations",
+      "Percentage"
+    ),
+    format.args = list(big.mark = ","),
+    caption = "Distribution of Boards by Average Director Tenure",
+    booktabs = TRUE,
+    format = "latex"
+  ) %>%
+  kable_styling(
+    latex_options = "hold_position",
+    font_size = 9
+  )
+```
+
+\FloatBarrier
+
+We also classify the sample into tenure categories as presented in Table 3. Moderate-tenure boards are observed in 64.9% of the sample. Long-tenure boards account for 31.5% and short-tenure boards are recorded in 3.6%. In the subsequent regression analysis, we examine average director tenure as a continuous variable rather than relying solely on categorical measures. This approach is adopted because the distribution across categories is uneven.
+
+\Needspace{7.5in}
+
+### Board Refreshment Trends over Time
+
+```{r desc refreshment trend data, include = FALSE}
+refreshment_trend <-
+  desc_data %>%
+  filter(is.finite(refreshment_rate)) %>%
+  group_by(meeting_year) %>%
+  summarise(
+    Observations = n(),
+    Firms = n_distinct(gvkey),
+    Mean_Refreshment = mean(refreshment_rate),
+    Median_Refreshment = median(refreshment_rate),
+    Mean_New_Directors = mean(n_added),
+    No_Refreshment = mean(n_added == 0),
+    .groups = "drop"
+  ) %>%
+  arrange(meeting_year)
+```
+
+```{r desc combined refreshment plot, echo=FALSE, fig.width=7, fig.height=7, out.width="100%", fig.align="center", fig.pos="H", fig.cap="Annual board refreshment rates and the proportion of boards with no new directors"}
+overall_refreshment <-
+  weighted.mean(
+    refreshment_trend$Mean_Refreshment,
+    refreshment_trend$Observations
+  )
+
+overall_no_refreshment <-
+  weighted.mean(
+    refreshment_trend$No_Refreshment,
+    refreshment_trend$Observations
+  )
+
+panel_labels <- c(
+  Mean_Refreshment = "Mean Board Refreshment Rate",
+  No_Refreshment = "Boards with No New Directors"
+)
+
+refreshment_plot_data <-
+  refreshment_trend %>%
+  select(
+    meeting_year,
+    Mean_Refreshment,
+    No_Refreshment
+  ) %>%
+  pivot_longer(
+    cols = -meeting_year,
+    names_to = "Measure",
+    values_to = "Rate"
+  )
+
+refreshment_reference <-
+  tibble(
+    Measure = c(
+      "Mean_Refreshment",
+      "No_Refreshment"
+    ),
+    Overall_Mean = c(
+      overall_refreshment,
+      overall_no_refreshment
+    )
+  )
+
+desc_combined_refreshment_plot <-
+  refreshment_plot_data %>%
+  ggplot(aes(x = meeting_year, y = Rate)) +
+  geom_line(
+    color = "steelblue",
+    linewidth = 1
+  ) +
+  geom_point(
+    color = "steelblue",
+    size = 2
+  ) +
+  geom_hline(
+    data = refreshment_reference,
+    aes(
+      yintercept = Overall_Mean,
+      linetype = "Overall sample mean"
+    ),
+    color = "firebrick",
+    linewidth = 0.7
+  ) +
+  geom_text(
+    data = refreshment_reference,
+    aes(
+      x = max(refreshment_trend$meeting_year),
+      y = Inf,
+      label = paste0(
+        "Overall mean: ",
+        scales::percent(
+          Overall_Mean,
+          accuracy = 0.01
+        )
+      )
+    ),
+    inherit.aes = FALSE,
+    color = "firebrick",
+    hjust = 1,
+    vjust = 1.5,
+    size = 3.5
+  ) +
+  facet_wrap(
+    ~ Measure,
+    ncol = 1,
+    scales = "free_y",
+    labeller = as_labeller(panel_labels)
+  ) +
+  scale_y_continuous(
+    labels = scales::percent_format(accuracy = 1),
+    expand = expansion(mult = c(0.05, 0.25))
+  ) +
+  scale_x_continuous(
+    breaks = seq(
+      min(refreshment_trend$meeting_year),
+      max(refreshment_trend$meeting_year),
+      by = 2
+    )
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c("Overall sample mean" = "dashed")
+  ) +
+  labs(
+    title = "Board Refreshment Patterns over Time",
+    x = "Meeting Year",
+    y = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.spacing = grid::unit(1.5, "lines"),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+    strip.text = element_text(
+      face = "bold",
+      hjust = 0.5,
+      size = 11
+    ),
+    legend.position = "bottom",
+    legend.text = element_text(size = 10),
+    legend.key.width = grid::unit(1.2, "cm")
+  )
+
+desc_combined_refreshment_plot
+```
+
+```{r desc refreshment review, include = FALSE}
+refreshment_trend %>%
+  mutate(
+    across(
+      c(
+        Mean_Refreshment,
+        Median_Refreshment,
+        No_Refreshment
+      ),
+      ~ round(.x * 100, 2)
+    )
+  ) %>%
+  print(n = Inf)
+```
+
+\FloatBarrier
+
+As shown in Figure 2, we observe fluctuations in board refreshment rates throughout the sample period. However, no consistent upward or downward trend is observed over time. The average refreshment rate fell from around 9.2% in 2008 to 6.5% in 2010 before returning to 9.8% in 2014. The rate then remained stable at around 9.4% from 2018 to 2021. It subsequently dropped to approximately 7.8% in 2023 before showing a modest recovery to around 8.0% in 2025.
+
+Looking more closely at appointment activity, zero new annual appointments were recorded in more than half of the observed boards between 2009 and 2013. Similarly, no new directors were appointed in 48.0% of the sample even in 2025. Given such patterns, we examine in later sections whether board refreshment moderates the relationship between prior director tenure and subsequent firm performance. This analysis is motivated by the substantial variation observed in board renewal practices.
+
+\Needspace{2.4in}
+
+### Within-Firm Variation in Director Tenure
+
+```{r desc tenure variation, echo = FALSE}
+variation_stats <-
+  desc_data %>%
+  select(
+    gvkey,
+    meeting_year,
+    avg_tenure,
+    short_share,
+    mid_share,
+    long_share
+  ) %>%
+  pivot_longer(
+    cols = c(
+      avg_tenure,
+      short_share,
+      mid_share,
+      long_share
+    ),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  filter(is.finite(Value)) %>%
+  group_by(Variable, gvkey) %>%
+  filter(n_distinct(meeting_year) >= 2) %>%
+  mutate(
+    Firm_Mean = mean(Value),
+    Within_Deviation = Value - Firm_Mean
+  ) %>%
+  ungroup() %>%
+  group_by(Variable) %>%
+  summarise(
+    N = n(),
+    Firms = n_distinct(gvkey),
+    Overall_SD = sd(Value),
+    Between_SD = sd(
+      Firm_Mean[!duplicated(gvkey)]
+    ),
+    Within_SD = sqrt(
+      sum(Within_Deviation^2) /
+        (n() - n_distinct(gvkey))
+    ),
+    .groups = "drop"
+  ) %>%
+  arrange(match(Variable, names(desc_vars))) %>%
+  mutate(
+    Variable = unname(desc_vars[Variable])
+  )
+
+variation_stats %>%
+  kbl(
+    format = "latex",
+    digits = 3,
+    format.args = list(big.mark = ","),
+    col.names = c(
+      "Variable",
+      "N",
+      "Firms",
+      "Overall SD",
+      "Between-Firm SD",
+      "Within-Firm SD"
+    ),
+    caption = "Within-Firm and Between-Firm Variation in Director Tenure",
+    booktabs = TRUE,
+    longtable = FALSE
+  ) %>%
+  kable_styling(
+    latex_options = "HOLD_position",
+    font_size = 9
+  )
+```
+
+\Needspace{4.5in}
+
+```{r desc tenure variation plot, echo=FALSE, fig.width=7, fig.height=4, out.width="100%", fig.align="center", fig.pos="H", fig.cap="Ratio of within-firm to between-firm standard deviations in director tenure measures"}
+desc_variation_plot <-
+  variation_stats %>%
+  mutate(
+    Variation_Ratio = Within_SD / Between_SD,
+    Variable = factor(
+      Variable,
+      levels = rev(c(
+        "Average Director Tenure",
+        "Short Tenure Share",
+        "Moderate Tenure Share",
+        "Long Tenure Share"
+      ))
+    )
+  ) %>%
+  ggplot(aes(x = Variation_Ratio, y = Variable)) +
+  geom_col(
+    fill = "steelblue",
+    width = 0.6
+  ) +
+  geom_vline(
+    aes(
+      xintercept = 1,
+      linetype = "Equal within-firm and between-firm SD"
+    ),
+    color = "firebrick",
+    linewidth = 0.7
+  ) +
+  geom_text(
+    aes(label = sprintf("%.2f", Variation_Ratio)),
+    hjust = -0.2,
+    size = 3.5
+  ) +
+  scale_linetype_manual(
+    name = NULL,
+    values = c(
+      "Equal within-firm and between-firm SD" = "dashed"
+    )
+  ) +
+  scale_x_continuous(
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Relative Within-Firm Variation in Director Tenure",
+    x = "Within-Firm SD / Between-Firm SD",
+    y = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank(),
+    plot.title = element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+    legend.position = "bottom",
+    legend.text = element_text(size = 10),
+    legend.key.width = grid::unit(1.2, "cm")
+  )
+
+desc_variation_plot
+```
+
+\FloatBarrier
+
+To evaluate the suitability of Firm FE, within-firm and between-firm variation in director tenure is examined, as presented in Table 4 and Figure 3. This analysis covers 24,838 firm-year observations across 2,260 firms.
+
+A within-firm SD of 2.113 years is found for average director tenure. In comparison, the between-firm SD is 3.385 years, which produces a ratio of 0.62. A similar pattern is seen for long-tenure shares. In contrast, greater within-firm variation relative to between-firm variation is observed for short- and moderate-tenure shares.
+
+Figure 3 shows the ratios of within-firm to between-firm variation across the three tenure groups. Ratios of 1.07, 1.38 and 0.83 are recorded for short, moderate and long-tenure shares respectively. The highest relative within-firm variation is observed in the moderate-tenure share.
+
+Overall, it is suggested that average director tenure remains relatively persistent within firms. Furthermore, the extent of within-firm variation differs across tenure measures. For this reason, firm and year fixed-effects models are compared with industry and year fixed-effects specifications in the subsequent regression analysis.
+
+\Needspace{4in}
+
+## Correlation Analysis
+
+```{r desc correlation data, include = FALSE}
+cor_vars <- c(
+  avg_tenure = "Avg. Tenure",
+  prev_avg_tenure = "Prior Tenure",
+  short_share = "Short Share",
+  mid_share = "Moderate Share",
+  long_share = "Long Share",
+  refreshment_rate = "Refreshment",
+  independent_refresh_rate = "Ind. Refreshment",
+  future_roa = "ROA",
+  future_earnings_quality = "EQ (TA)",
+  future_earnings_quality_mj = "EQ (MJ)",
+  future_ret = "Raw Return",
+  future_adj_ret = "Adj. Return",
+  board_size = "Board Size",
+  ln_at = "Firm Size",
+  leverage = "Leverage",
+  mtb = "MTB",
+  board_independence = "Independence",
+  board_financial_expertise = "Expertise"
+)
+
+cor_data <-
+  desc_data %>%
+  select(all_of(names(cor_vars))) %>%
+  mutate(
+    across(
+      everything(),
+      ~ if_else(
+        is.finite(.x),
+        as.numeric(.x),
+        NA_real_
+      )
+    )
+  )
+
+names(cor_data) <-
+  unname(cor_vars)
+
+cor_matrix <-
+  cor(
+    cor_data,
+    use = "pairwise.complete.obs",
+    method = "pearson"
+  )
+
+cor_n <-
+  crossprod(!is.na(as.matrix(cor_data)))
+```
+
+```{r desc correlation table, echo = FALSE, results = 'asis'}
+cor_table <- cor_matrix
+
+cor_table[upper.tri(cor_table)] <- NA
+
+rownames(cor_table) <-
+  paste0(
+    seq_len(nrow(cor_table)),
+    ". ",
+    rownames(cor_table)
+  )
+
+colnames(cor_table) <-
+  paste0(
+    "(",
+    seq_len(ncol(cor_table)),
+    ")"
+  )
+
+options(knitr.kable.NA = "")
+
+cor_table %>%
+  as.data.frame() %>%
+  kable(
+    format = "latex",
+    digits = 2,
+    caption = "Pearson Correlation Matrix",
+    booktabs = TRUE,
+    longtable = FALSE
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position", "scale_down"),
+    font_size = 8
+  )
+```
+
+\FloatBarrier
+
+
+Table 5 presents the Pearson correlation matrix of the key variables in our study. A strong positive correlation of 0.93 is observed between current and prior average director tenure. This result is consistent with the persistence of director tenure discussed in Section 5.2.3. Average director tenure is also strongly correlated with the proportion of long-tenured directors at 0.83. In contrast, a negative correlation of -0.32 is found between average director tenure and board independence.
+
+Among the firm performance measures, a positive correlation of 0.71 is observed between the two earnings quality proxies. Related but not identical aspects of earnings quality are thus captured by the two measures. Raw stock returns and market-adjusted stock returns are also highly correlated at 0.95.
+
+For our hypotheses, weak positive correlations are observed between average director tenure and future ROA (0.07) as well as both earnings quality measures (0.06). However, the correlation with future market-adjusted stock returns is close to zero at 0.01. A weak correlation of 0.02 is also found between the independent board refreshment rate and future market-adjusted stock returns.
+
+The preliminary results suggest relatively weak linear relationships between director tenure and subsequent firm performance. The following regression analysis further examines these relationships while accounting for other firm characteristics, potential non-linear relationships and interaction effects.
+
+\clearpage
+
+# Empirical Results and Analysis
+
+## Hypothesis 1: Director Tenure and Firm Profitability
+
+### Average Director Tenure
+
+```{r display h1 main table, echo=FALSE, results='asis'}
+h1_linear_ind_common <-
+  update(
+    h1_linear_ind,
+    data = h1_common
+  )
+
+h1_linear_firm_common <-
+  update(
+    h1_linear_firm,
+    data = h1_common
+  )
+
+stopifnot(
+  all(
+    c(
+      nobs(h1_linear_ind_common),
+      nobs(h1_quad_ind_common),
+      nobs(h1_linear_firm_common),
+      nobs(h1_quad_firm)
+    ) == nrow(h1_common)
+  )
+)
+
+table_tex <- capture.output(
+  safe_stargazer(
+    h1_linear_ind_common,
+    h1_quad_ind_common,
+    h1_linear_firm_common,
+    h1_quad_firm,
+    type = "latex",
+    style = "stargazer",
+    title = "H1: Average Director Tenure and Future ROA",
+    dep.var.labels = "Future ROA",
+    column.labels = c(
+      "Linear Industry",
+      "Quadratic Industry",
+      "Linear Firm",
+      "Quadratic Firm"
+    ),
+    coef.rename = h1_labels,
+    font.size = "footnotesize",
+    digits = 6,
+    no.space = FALSE
+))
+
+table_tex <- reorder_regression_rows(
+  table_tex,
+  h1_labels[c(
+    "avg_tenure_w",
+    "tenure_sq_w",
+    "ln_at_w",
+    "leverage_w",
+    "mtb_w",
+    "board_independence",
+    "board_financial_expertise"
+  )]
+)
+
+cat(table_tex, sep = "\n")
+```
+
+\FloatBarrier
+
+Table 6 above shows the regression results which examines the relationship between average director tenure and future firm profitability as measured by ROA. Apart from linear regression models, quadratic regression models are also used to examine if there is an inverted U-shape relationship between average director tenure and future ROA, as we have proposed in H1. The regression has captured a total of 20,711 observations. Column (1) and (2) showed regression results which are adjusted for the industry and year FE, while column (3) and (4) showed results which are adjusted for the firm and year FE.
+
+For column (1) which is the linear regression adjusted for industry and year FE, the coefficient of average director tenure is 0.001950, which is positive and is statistically significant (p < 0.01). This indicates that, when the financial and board characteristics of a company as in firm size, leverage, MTB, board independence and financial expertise, are controlled, 1 year of increase in the average director tenure is associated with 0.195 percentage point (pp) of higher future ROA. The positive relationship is consistent with the argument that directors who served longer may possess greater firm- and industry-specific knowledge, leading to higher management effectiveness.
+
+However, for column (3) which shows the linear regression results with firm and year FE adjusted, the coefficient has dropped to 0.000145 and is not statistically significant. Firm FE account for characteristics of each firm which is less likely to be affected by time. After adjusting for it, the drop in coefficient and the statistical insignificance when compared to results of column (1) suggest that the positive relationship might be partly explained by the differences between different firms, instead of changes in average director tenure of the same firm across time.
+
+In order to examine the relationship and to look for if a potential optimal level of director tenure exists, column (2) and (4) which used quadratic regression with squared average tenure could provide an insight on this. Column (2) showed a statistically significant (p < 0.01) coefficient of 0.003067 for average tenure and statistically insignificant coefficient of -0.000055 for squared average tenure. For column (4), both results of -0.000149 using average tenure and 0.000015 using squared average tenure are statistically insignificant. Since both regression results of the model using squared average tenure are statistically insignificant, these findings cannot provide sufficient evidence for an inverted U-shape relationship between average director tenure and future profitability.
+
+\Needspace{4.8in}
+
+```{r display h1 quadratic, echo = FALSE, fig.width = 8, fig.height = 5, out.width = "100%", fig.align = "center", fig.pos = "H", fig.cap = "Average director tenure and future ROA"}
+h1_quad_plot
+```
+
+Figure 4 above illustrates these findings. When industry and year FE are being adjusted (graph on the left), the estimated trend is generally increasing, but the increase has narrowed as average director tenure increases. Nevertheless, when firm and year FE are being adjusted, the estimated trend is rather flat and the 95% Confidence Interval (CI) is mostly covering 0 throughout the examined director tenure range. The results shown in the graph align with the regression results, where the positive relationship observed in the industry FE adjusted model is no longer statistically significant when Firm FE are introduced.
+
+Overall, the results show that firms with directors who served longer tend to have a higher future profitability compared to other firms in the industry, but no sufficient evidence can prove that there is a relationship between average director tenure length and improvement in future profitability.
+
+\Needspace{6in}
+
+### Director Tenure Composition
+
+```{r display h1 composition table, echo=FALSE, results='asis'}
+table_tex <- capture.output(
+  safe_stargazer(
+    h1_cat_models[[1]],
+    h1_cat_models[[2]],
+    h1_cat_models[[3]],
+    h1_cat_models[[4]],
+    h1_cat_models[[5]],
+    h1_cat_models[[6]],
+    type = "latex",
+    style = "stargazer",
+    title = "H1: Director Tenure Composition and Future ROA",
+    dep.var.labels = "Future ROA",
+    column.labels = c(
+      "Short",
+      "Moderate",
+      "Long",
+      "Short",
+      "Moderate",
+      "Long"
+    ),
+    coef.rename = h1_labels,
+    font.size = "footnotesize",
+    digits = 6,
+    no.space = FALSE
+  )
+)
+
+table_tex <- gsub(
+  "short\\_share", "Short-tenure share",
+  table_tex, fixed = TRUE
+)
+
+table_tex <- gsub(
+  "mid\\_share", "Moderate-tenure share",
+  table_tex, fixed = TRUE
+)
+
+table_tex <- gsub(
+  "long\\_share", "Long-tenure share",
+  table_tex, fixed = TRUE
+)
+
+row_order <- c(
+  "Short-tenure share",
+  "Moderate-tenure share",
+  "Long-tenure share",
+  "Log assets",
+  "Leverage",
+  "Market-to-book",
+  "Board independence",
+  "Financial expertise"
+)
+
+row_labels <- trimws(
+  sub("&.*$", "", table_tex)
+)
+
+row_ids <- match(row_order, row_labels)
+
+stopifnot(
+  !anyNA(row_ids),
+  !anyDuplicated(row_ids)
+)
+
+stopifnot(
+  all(startsWith(
+    trimws(table_tex[row_ids + 1L]), "&"
+  )),
+  all(grepl(
+    "(", table_tex[row_ids + 1L], fixed = TRUE
+  ))
+)
+
+row_pairs <- lapply(
+  row_ids,
+  function(i) table_tex[i + 0:1]
+)
+
+row_slots <- sort(row_ids)
+
+for (i in seq_along(row_slots)) {
+  table_tex[row_slots[i] + 0:1] <- row_pairs[[i]]
+}
+
+cat(table_tex, sep = "\n")
+```
+
+
+\FloatBarrier
+
+Table 7 above shows the regression results which examines the relationship between proportion of directors with different tenure length is associated with future profitability. Directors are classified into short, moderate and long in respective to their tenure, in which the classification has been discussed in prior sections. Separate regressions are carried out for each tenure category to examine the relationship with future ROA. Column (1), (2) and (3) have been adjusted with the industry and year FE, while column (4), (5) and (6) have been adjusted with the firm and year FE.
+
+From column (1), the proportion of short-tenure directors showed a coefficient of -0.026811 which is statistically significant (p < 0.01). This indicates when the proportion of short-tenure directors have increased by 10 pp, there is an approximately 0.268 pp drop in future ROA. In contrast, in column (3), the proportion of long-tenure directors showed a coefficient of 0.028743 which is statistically significant (p < 0.01), meaning a 0.287 pp increase in future ROA for a 10 pp increase in proportion of long-tenure directors in the board. From column (2), a coefficient of -0.006614 which is only significant at 10% level is observed for proportion of moderate-tenure directors. These results showed that in the model adjusted for industry FE, firms with a higher percentage of  long-tenure directors would tend to show a higher future profitability. One possibility for the phenomenon is that directors who have served longer accumulated greater knowledge of the daily operation and management procedures of the company, in which directors can contribute more effectively to business decisions. Vice versa, the negative relationship for short-tenured directors could be explained as the directors would need more time to understand about the company and develop their ability to provide effective advice to the company.
+
+For the models in which firm and year FE are adjusted for, all coefficients for  short-, moderate- and long-tenure are statistically insignificant. This suggests that the change in proportion of the director from different tenure categories are not significantly associated  with the future profitability.
+
+\Needspace{4.8in}
+
+```{r display h1 composition, echo = FALSE, fig.width = 8, fig.height = 5, out.width = "100%", fig.align = "center", fig.pos = "H", fig.cap = "Director tenure composition and future ROA"}
+p1
+```
+
+Figure 5 provided a visual insight based on the regression results.
+
+Overall, the empirical findings suggest that the longer average director tenure has a positive relationship with future firm profitability when compared across firms. However, no statistically significant relationship between average directors tenure and future profitability could be found when Firm FE are introduced. Hence, H1 is not supported as there is no sufficient evidence to prove existence of an optimal level of average director tenure that would maximize future firm profitability.
+
+\Needspace{5.9in}
+
+## Hypothesis 2: Director Tenure and Earnings Quality
+
+### Comparison of Earnings Quality Measures
+
+```{r display h2 panel a, echo=FALSE, results='asis'}
+safe_stargazer(
+  h2_model,
+  h2_model_firm,
+  h2_mj_industry,
+  h2_mj_firm,
+  type = "latex",
+  style = "stargazer",
+  title = "H2 Panel A: Full Available Sample",
+  dep.var.labels = c(
+    "Total Accruals",
+    "Modified Jones"
+  ),
+  dep.var.caption = "",
+  column.labels = c(
+    "Industry FE",
+    "Firm FE",
+    "Industry FE",
+    "Firm FE"
+  ),
+  coef.rename = h2_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+```{r display h2 panel b, echo=FALSE, results='asis'}
+stopifnot(
+  all(
+    sapply(h2_plot_models, nobs) ==
+      nrow(h2_plot_common)
+  )
+)
+
+safe_stargazer(
+  h2_plot_models[[1]],
+  h2_plot_models[[2]],
+  h2_plot_models[[3]],
+  h2_plot_models[[4]],
+  type = "latex",
+  style = "stargazer",
+  title = "H2 Panel B: Common Sample",
+  dep.var.labels = c(
+    "Total Accruals",
+    "Modified Jones"
+  ),
+  dep.var.caption = "",
+  column.labels = c(
+    "Industry FE",
+    "Firm FE",
+    "Industry FE",
+    "Firm FE"
+  ),
+  coef.rename = h2_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+\FloatBarrier
+
+Hypothesis 2 examines whether board tenure is associated with future earnings quality. Earnings quality is measured using two accrual-based proxies, namely negative absolute total accruals and negative absolute modified Jones discretionary accruals. Higher values indicate better earnings quality. The results using the full available sample for each measure are reported in Table 8 (Panel A). In Table 9 (Panel B), both measures are restricted to a common sample of 17,948 firm-year observations. This restriction allows the coefficients to be compared directly without differences in sample composition.
+
+In the full sample (Table 8), average director tenure is positively and significantly associated with future earnings quality under industry and year FE for both measures as the coefficient is 0.000881 for total accruals and 0.001031 for the modified Jones measure. It is observed that both are significant at the 1% level. Once firm and year FE are included, the association becomes statistically indistinguishable from zero (-0.000060 for total accruals and 0.000093 for the modified Jones Model measure).
+
+The common sample (Table 9) further confirms this pattern. Under industry FE, the coefficients remain positive and significant at the 1% level (0.000908 for total accruals and 0.001038 for modified Jones), but they lose all significance under Firm FE (-0.000028 and 0.000093 respectively).
+
+\Needspace{6.7in}
+
+```{r display h2 earnings quality, echo = FALSE, fig.width = 9, fig.height = 8, out.width = "100%", fig.align = "center", fig.pos = "H", fig.cap = "Director tenure and future earnings quality across alternative accrual-based measures"}
+h2_combined_plot
+```
+
+Furthermore, Figure 6 illustrates this contrast visually. It is observed that the top and bottom left panels show a clear upward slope under industry FE, which means that longer average tenure is associated with better earnings quality relative to the median tenure of 8.3 years. In contrast, the right panels show a nearly flat line under Firm FE, with CI consistently overlapping zero.
+
+Overall, Hypothesis 2 is supported under industry and year fixed effects but not under firm and year fixed effects. The positive association is consistent across both earnings quality measures, yet it becomes statistically insignificant once we control for time-invariant firm characteristics. Therefore, we find only limited evidence that longer average director tenure is independently linked to higher subsequent earnings quality.
+
+\Needspace{6.8in}
+
+## Hypothesis 3: Board Refreshment and Future Stock Returns
+
+### Market-Adjusted Stock Returns
+
+```{r display h3 main table, echo=FALSE, results='asis'}
+h3_base_ind_common <-
+  update(
+    h3_return_base_ind,
+    data = h3_return_common
+  )
+
+h3_base_firm_common <-
+  update(
+    h3_return_base,
+    data = h3_return_common
+  )
+
+stopifnot(
+  all(
+    c(
+      nobs(h3_base_ind_common),
+      nobs(h3_adj_ind_common),
+      nobs(h3_base_firm_common),
+      nobs(h3_return_interaction)
+    ) == nrow(h3_return_common)
+  )
+)
+
+table_tex <- capture.output(
+  safe_stargazer(
+    h3_base_ind_common,
+    h3_adj_ind_common,
+    h3_base_firm_common,
+    h3_return_interaction,
+    type = "latex",
+    style = "stargazer",
+    title = "H3: Independent Board Refreshment and Future Market-Adjusted Returns",
+    dep.var.labels = "Market-Adjusted Returns",
+    column.labels = c(
+      "Industry Base",
+      "Industry Interaction",
+      "Firm Base",
+      "Firm Interaction"
+    ),
+    coef.rename = h3_labels,
+    font.size = "footnotesize",
+    digits = 6,
+    no.space = FALSE
+))
+
+table_tex <- reorder_regression_rows(
+  table_tex,
+  h3_labels[c(
+    "prev_tenure_c",
+    "independent_refresh_rate",
+    "prev_tenure_c:independent_refresh_rate",
+    "prev_board_size",
+    "ln_at_w",
+    "leverage_w",
+    "mtb_w",
+    "prev_board_independence",
+    "prev_board_financial_expertise"
+  )]
+)
+
+cat(table_tex, sep = "\n")
+```
+
+\FloatBarrier
+
+In Table 10, it  presents the regression results testing whether independent board refreshment moderates the relationship between prior average director tenure and future market-adjusted stock returns. Columns (1) and (3) report the base models under Industry and Firm FE respectively, while Columns (2) and (4) introduce the interaction term. In the interaction models, the coefficient on the independent refreshment rate is positive but statistically insignificant under both specifications (0.0161 in the Industry FE model and 0.0513 in the Firm FE model). Furthermore, the interaction term between prior tenure and refreshment is also statistically insignificant (0.000137 in the Industry FE model and -0.000018 in the Firm FE model).
+
+\Needspace{4.5in}
+
+```{r display h3 returns, echo = FALSE, fig.width = 8, fig.height = 4.5, out.width = "100%", fig.align = "center", fig.pos = "H", fig.cap = "Marginal association between independent board refreshment and future market-adjusted returns"}
+h3_return_plot
+```
+
+To better interpret this relationship, Figure 7 plots the marginal effect of a 10-percentage-point increase in the independent refreshment rate across different levels of prior board tenure. The graph displays a nearly flat trend with wide CI that encompasses zero throughout the plotted tenure range. Therefore, the results do not support H3. We fail to reject the null hypothesis and cannot conclude that prior board tenure changes the impact of board refreshment on future stock returns. The positive effect of refreshment does not appear to be amplified for long-serving boards.
+
+# Discussion and Limitations
+
+The results for H1 suggest that there is not enough evidence to support an inverted U-shaped relationship between average director tenure and future profitability. Although a significant positive relationship is observed with industry and year FE, the relationship disappears after Firm FE are introduced. One possible explanation is that firms with stronger profitability might tend to retain their directors for longer periods. Hence, the positive relationship might be more driven by firm-specific characteristics rather than purely director-tenure. Besides, the relatively limited within-firm variation of director tenure as discussed in prior sections may reduce the precision of the estimates under Firm FE.
+
+Limitations exist in how director tenure and firm profitability are measured. The average director tenure does not fully capture the expertise, independence or actual contribution to the performance of firms, and future ROA might be impacted by other firm-, industry- and market-specific factors. Besides, regressions for each tenure category are carried out separately, meaning that the final regression results do not directly guarantee and establish any relationships between the tenure categories of whether one performed better than the other.
+
+The results for H2 suggest that the positive association between average director tenure and subsequent earnings quality is sensitive to the choice of FE. Under industry and year FE, the findings align with the view that experienced directors monitor financial reporting more effectively. However, the association becomes statistically insignificant once time-invariant firm characteristics are controlled for. One possible explanation is that firms with longer-serving boards may already have established internal control systems, stable management structures and stronger financial reporting practices. Higher earnings quality may therefore be driven by such firm-level factors rather than director tenure alone.
+
+Similar to H1, the relatively limited within-firm variation in average director tenure may reduce the precision of the firm fixed-effects estimates. In addition, the benefits of accumulated experience may be offset by a potential loss of independence as tenure lengthens. The insignificant results thus do not necessarily imply that director tenure has no influence on earnings quality.
+
+Measurement limitations are also present in the earnings quality proxies. Normal business accruals and discretionary accruals are not separated by the absolute total accruals measure. For the Modified Jones Model, estimated discretionary accruals are used and may be subject to measurement error. Neither measure directly captures real earnings management. Broadly consistent results are still obtained when financial firms are excluded in Appendix 5, yet the underlying measurement limitations remain.
+
+Future research could address such limitations by incorporating alternative earnings quality measures, examining the tenure of audit committee members specifically and distinguishing between accrual-based and real earnings management.
+
+The results for H3 do not support the managerial entrenchment theory in this context. Although we hypothesized that long-serving boards would benefit more from the injection of fresh perspectives, the data shows that independent board refreshment does not significantly moderate future stock returns at any tenure level. One potential explanation is the disruption cost suggested by Mark et al. (2008), which refers to the financial losses caused when normal workflows are interrupted. On a long-tenured board, existing directors have deep firm-specific experience as well as strong working relationships, and introducing new directors may be less impactful or could even create coordination friction that dilutes the board's established efficiency (Acharya & Pollock, 2021; Cannella et al., 2008). Conversely, the rapid accumulation of diverse expertise may yield higher marginal benefits for the shorter-tenured boards (Landaw, 2020). However, since the interaction term is statistically insignificant, we cannot definitively confirm this downward trend in the benefit of board refreshment as prior tenure increases.
+
+There are also limitations to how we measure refreshment in our study for H3. We measure refreshment using the independent refreshment rate, which captures the proportion of the board that is newly independent. However, this measure still does not account for the specific expertise, background or actual influence of the newly added directors. Coupled with the fact that the interaction effect is not statistically significant, we cannot confidently conclude that the downward trend in the marginal benefit of board refreshment as prior tenure increases is a true effect. Finally, the low within $R^2$ for our return models (0.0013 with industry FE and 0.0178 with Firm FE) points to a broader limitation, which is that a 12-month stock return is mostly driven by unpredictable market events and company news rather than board dynamics. Therefore, it is difficult for our model to detect whether board refreshment truly has a moderating effect over a 12-month horizon.
+
+
+# Conclusion
+
+Overall, our study investigates whether there is an optimal balance of director tenure by examining the relationship between average tenure, board refreshment and firm outcomes across 25,036 firm-year observations from 2,458 U.S. firms from 2007 to 2025. Using industry and firm fixed-effects models, we find insufficient evidence to support an inverted U-shaped relationship between tenure and future profitability (H1), and while longer tenure is associated with better earnings quality (H2) under industry FE, this association becomes statistically insignificant once time-invariant firm characteristics are controlled for. In addition, independent board refreshment does not significantly moderate the relationship between prior tenure and future market-adjusted stock returns (H3). Overall, our results suggest that the relationship between director tenure and firm performance is sensitive to the choice of fixed-effects specification and that there is insufficient evidence to establish an optimal tenure level. Indeed, the differences between industry and firm fixed-effects models suggest that the observed associations may be partly explained by persistent firm-specific characteristics rather than director tenure alone. However, several limitations remain in our study, including relatively limited within-firm variation in director tenure, potential measurement limitations of annual stock returns and accrual-based earnings quality proxies and the inability of ISS classifications to fully capture director quality or independence. It is suggested that future research could address these issues by using event studies around director appointment dates and by examining tenure dispersion, rather than just average tenure.
+
+
+\clearpage
+
+# References
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Acharya, A. G., & Pollock, T. G. (2021). Too many peas in a pod? How overlaps in directors’ local and global status characteristics influence board turnover in newly public firms. *Academy of Management Journal, 64*(5), 1472-1496. [https://doi.org/10.5465/amj.2017.1144](https://doi.org/10.5465/amj.2017.1144)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Al Dah, B., & Dah, M. A. (2026). Board refreshment index: A weighted variation. *Applied Economics Letters, 33*(15), 2698-2704. [https://doi.org/10.1080/13504851.2025.2485273](https://doi.org/10.1080/13504851.2025.2485273)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Al Dah, B., Dah, M. A., & Frye, M. B. (2024). Board refreshment: Like a breath of fresh air. *British Journal of Management, 35*(1), 378-401. [https://doi.org/10.1111/1467-8551.12718](https://doi.org/10.1111/1467-8551.12718)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Asad, M., Akbar, S., & Mollah, S. (2024). The role of independent directors’ tenure and network in controlling real-earnings management practices. *Review of Quantitative Finance and Accounting, 63*(4), 1251-1279. [https://doi.org/10.1007/s11156-024-01288-y](https://doi.org/10.1007/s11156-024-01288-y)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Cannella, B., Finkelstein, S., & Hambrick, D. C. (2008). *Strategic leadership: Theory and research on executives, top management teams, and boards*. Oxford University Press. [https://doi.org/10.1093/acprof:oso/9780195162073.001.0001](https://doi.org/10.1093/acprof:oso/9780195162073.001.0001)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Center for Research in Security Prices. (n.d.-a). *CRSP/Compustat merged database* [Data set]. Wharton Research Data Services. <https://wrds-www.wharton.upenn.edu/>
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Center for Research in Security Prices. (n.d.-b). *CRSP US stock database* [Data set]. Wharton Research Data Services. <https://wrds-www.wharton.upenn.edu/>
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Dah, M. A. (2025). Refreshing boards: Countering CEO entrenchment. *Research in International Business and Finance, 75*, Article 102740. [https://doi.org/10.1016/j.ribaf.2024.102740](https://doi.org/10.1016/j.ribaf.2024.102740)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Dechow, P. M., Sloan, R. G., & Sweeney, A. P. (1995). Detecting earnings management. *The Accounting Review, 70*(2), 193-225. [https://www.jstor.org/stable/248303](https://www.jstor.org/stable/248303)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Dou, Y., Sahgal, S., & Zhang, E. J. (2015). Should independent directors have term limits? The role of experience in corporate governance. *Financial Management, 44*(3), 583-621. [https://doi.org/10.1111/fima.12091](https://doi.org/10.1111/fima.12091)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Feng, H., & Xiao, J. Z. (2022). Board change and firm risk: Do new directors mean unstable corporate policies? *Corporate Governance: An International Review, 30*(2), 212-231. [https://doi.org/10.1111/corg.12399](https://doi.org/10.1111/corg.12399)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Hillman, A. J., & Dalziel, T. (2003). Boards of directors and firm performance: Integrating agency and resource dependence perspectives. *Academy of Management Review, 28*(3), 383-396. [https://doi.org/10.5465/amr.2003.10196729](https://doi.org/10.5465/amr.2003.10196729)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Huang, S., & Hilary, G. (2018). Zombie board: Board tenure and firm performance. *Journal of Accounting Research, 56*(4), 1285-1329. [https://doi.org/10.1111/1475-679X.12209](https://doi.org/10.1111/1475-679X.12209)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Institutional Shareholder Services. (n.d.). *ISS Directors US* [Data set]. Wharton Research Data Services. <https://wrds-www.wharton.upenn.edu/>
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Ismael, H. R., Ahmed, A. H., Alhadab, M., & Tahat, Y. A. (2026). Earnings management and board member tenure, affiliations and re-election term duration: Evidence from the UK. *Corporate Governance: The International Journal of Business in Society, 26*(2), 407-437. [https://doi.org/10.1108/CG-09-2023-0396](https://doi.org/10.1108/CG-09-2023-0396)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Kohlbeck, M., & Wang, L. (2025). Audit committee tenure, financial reporting quality, and auditor independence. *Managerial Auditing Journal, 40*(3), 303-327. [https://doi.org/10.1108/MAJ-06-2024-4374](https://doi.org/10.1108/MAJ-06-2024-4374)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Landaw, J. (2020, July 14). *Maximizing the benefits of board diversity: Lessons learned from activist investing*. Harvard Law School Forum on Corporate Governance. [https://corpgov.law.harvard.edu/2020/07/14/maximizing-the-benefits-of-board-diversity-lessons-learned-from-activist-investing/](https://corpgov.law.harvard.edu/2020/07/14/maximizing-the-benefits-of-board-diversity-lessons-learned-from-activist-investing/)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Livnat, J., Smith, G., Suslava, K., & Tarlie, M. (2021). Board tenure and firm performance. *Global Finance Journal, 47*, Article 100535. [https://doi.org/10.1016/j.gfj.2020.100535](https://doi.org/10.1016/j.gfj.2020.100535)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Lun, P., Cheong, C. S., Hallak, R., Mihaylov, G., & Zurbruegg, R. (2025). Entrepreneurial orientation, board tenure and the financial performance of hospitality firms. *International Journal of Hospitality Management, 126*, Article 104002. [https://doi.org/10.1016/j.ijhm.2024.104002](https://doi.org/10.1016/j.ijhm.2024.104002)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Mark, G., Gudith, D., & Klocke, U. (2008). The cost of interrupted work: More speed and stress. In *Proceedings of the SIGCHI Conference on Human Factors in Computing Systems* (pp. 107-110). Association for Computing Machinery. [https://doi.org/10.1145/1357054.1357072](https://doi.org/10.1145/1357054.1357072)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Öztürk, O., & Bağış, M. (2026). Bridging resource dependence theory and resource-based view: A theoretical synthesis. *Management Decision, 64*(6), 2175-2205. [https://doi.org/10.1108/MD-05-2024-1071](https://doi.org/10.1108/MD-05-2024-1071)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax S&P Global Market Intelligence. (n.d.). *Compustat North America: Fundamentals annual* [Data set]. Wharton Research Data Services. <https://wrds-www.wharton.upenn.edu/>
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Vafeas, N. (2003). Length of board tenure and outside director independence. *Journal of Business Finance & Accounting, 30*(7-8), 1043-1064. [https://doi.org/10.1111/1468-5957.05525](https://doi.org/10.1111/1468-5957.05525)
+
+\noindent\hangindent=1.27cm\hangafter=1\relax Xing, Z., Yalçin, H., & Daim, T. (2024). Digital economy’s influence on R&D network configurations: Integrating resource dependence theory and institutional theory. *Technovation, 137*, Article 103098. [https://doi.org/10.1016/j.technovation.2024.103098](https://doi.org/10.1016/j.technovation.2024.103098)
+
+
+
+\clearpage
+
+# Appendices: Robustness and Supplementary Analysis {.unnumbered}
+
+## Appendix 1: Definition and Calculation of Financial Indicators {.unnumbered}
+
+Table 11 summarises the definitions and calculations of financial indicators constructed from Compustat data. These definitions supplement Section 4 and clarify how the variables are measured.
+
+| Financial Indicator | Definition | Purpose |
+|---|---|---|
+| `at_lag` | Previous year's total assets | Financial ratio denominator |
+| `avg_assets` | Average of current and previous total assets | Accrual calculation |
+| `fiscal_start` | Day after the previous fiscal year-end | Identify fiscal period start |
+| `roa` | Income before extraordinary items / Total assets | Profitability |
+| `roa_ni` | Net income / Total assets | Alternative profitability measure |
+| `total_accruals` | (Income - Operating cash flow) / Average assets | Accrual measurement |
+| `abs_accruals` | Absolute value of total accruals | Accrual magnitude |
+| `earnings_quality` | Negative absolute accruals | Earnings quality proxy |
+| `leverage` | (Long-term debt + Short-term debt) / Total assets | Financial leverage |
+| `mtb` | Market value of equity / Book value of equity | Market-to-book ratio |
+| `ln_at` | Natural logarithm of total assets | Firm size |
+| `rd_ratio` | R&D expenditure / Total assets | R&D intensity |
+| `capx_ratio` | Capital expenditure / Total assets | Capital investment |
+
+Table: Definition and Calculation for Financial Indicators Calculated from Compustat Data
+
+\clearpage
+
+## Appendix 2: Fiscal Period Sensitivity (H1) {.unnumbered}
+
+To assess whether abnormal fiscal periods affect the H1 results, we exclude observations with identified fiscal periods outside the range of 350 to 380 days. Table 12 shows that the squared tenure term remains statistically insignificant under both FE specifications.
+
+```{r display h1 fiscal sensitivity, echo=FALSE, results='asis'}
+safe_stargazer(
+  h1_quad_ind_common,
+  h1_normal_ind,
+  h1_quad_firm,
+  h1_normal_firm,
+  type = "latex",
+  style = "stargazer",
+  title = "H1: Sensitivity to Abnormal Fiscal Periods",
+  dep.var.labels = "Future ROA",
+  column.labels = c(
+    "Original",
+    "Restricted",
+    "Original",
+    "Restricted"
+  ),
+  coef.rename = h1_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+\FloatBarrier
+
+\clearpage
+
+## Appendix 3: Board Quality Sensitivity (H1) {.unnumbered}
+
+To assess sensitivity to board data quality, we restrict the sample to boards with at least five directors and exclude boards containing any director with recorded tenure exceeding 50 years. Table 13 shows that the main conclusion regarding the absence of a statistically significant quadratic tenure relationship remains unchanged.
+
+```{r display h1 board sensitivity, echo=FALSE, results='asis'}
+safe_stargazer(
+  h1_quad_ind_common,
+  h1_quality_ind,
+  h1_quad_firm,
+  h1_quality_firm,
+  type = "latex",
+  style = "stargazer",
+  title = "H1: Sensitivity to Board Data Quality",
+  dep.var.labels = "Future ROA",
+  column.labels = c(
+    "Original",
+    "Restricted",
+    "Original",
+    "Restricted"
+  ),
+  coef.rename = h1_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+\FloatBarrier
+
+\Needspace{3in}
+
+## Appendix 4: Formal Inverted U-Shape Test (H1) {.unnumbered}
+
+We formally test for an inverted U-shaped relationship by examining the slopes at the lower and upper ends of the tested tenure range and the location of the estimated turning point. Table 14 shows that neither FE specification provides statistically significant evidence of an inverted U-shaped relationship.
+
+```{r display h1 shape test, echo=FALSE}
+h1_shape_results %>%
+  transmute(
+    Model = model,
+    `Lower Slope` = slope_lower,
+    `Upper Slope` = slope_upper,
+    `Turning Point` = turning_point,
+    `Within Range` = if_else(
+      turning_inside, "Yes", "No"
+    ),
+    `P-value` = p_inverted_u
+  ) %>%
+  kableExtra::kbl(
+    format = "latex",
+    digits = 6,
+    booktabs = TRUE,
+    longtable = FALSE,
+    caption = "Formal Test of the Inverted U-Shaped Relationship"
+  ) %>%
+  kable_styling(
+    latex_options = c("HOLD_position", "scale_down"),
+    font_size = 9
+  )
+```
+
+\FloatBarrier
+
+\clearpage
+
+## Appendix 5: Exclusion of Financial Firms (H2) {.unnumbered}
+
+Financial firms are excluded (two-digit SIC codes 60-69) because their accounting and operating characteristics may differ from those of non-financial firms. Tables 15 and 16 show that the positive tenure association under industry and year FE remains statistically significant, while it remains insignificant under firm and year FE for both earnings quality proxies.
+
+```{r display h2 nf industry, echo=FALSE, results='asis'}
+safe_stargazer(
+  h2_common_total_industry,
+  h2_nf_total_industry,
+  h2_common_mj_industry,
+  h2_nf_mj_industry,
+  type = "latex",
+  style = "stargazer",
+  title = "H2: Non-Financial Firms Sensitivity - Industry FE",
+  dep.var.labels = c(
+    "Total Accruals",
+    "Modified Jones"
+  ),
+  dep.var.caption = "",
+  column.labels = c(
+    "Original",
+    "Non-Financial",
+    "Original",
+    "Non-Financial"
+  ),
+  coef.rename = h2_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+\FloatBarrier
+
+\clearpage
+
+```{r display h2 nf firm, echo=FALSE, results='asis'}
+safe_stargazer(
+  h2_common_total_firm,
+  h2_nf_total_firm,
+  h2_common_mj_firm,
+  h2_nf_mj_firm,
+  type = "latex",
+  style = "stargazer",
+  title = "H2: Non-Financial Firms Sensitivity - Firm FE",
+  dep.var.labels = c(
+    "Total Accruals",
+    "Modified Jones"
+  ),
+  dep.var.caption = "",
+  column.labels = c(
+    "Original",
+    "Non-Financial",
+    "Original",
+    "Non-Financial"
+  ),
+  coef.rename = h2_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+\FloatBarrier
+
+\clearpage
+
+## Appendix 6: Alternative Stock Return Measures (H3) {.unnumbered}
+
+We re-estimate the H3 interaction models using raw stock returns instead of market-adjusted returns to assess sensitivity to the choice of return measure. Table 17 shows that the interaction term remains statistically insignificant under both FE specifications.
+
+```{r display h3 raw table, echo=FALSE, results='asis'}
+safe_stargazer(
+  h3_raw_ind_common,
+  h3_raw_interaction,
+  type = "latex",
+  style = "stargazer",
+  title = "H3: Robustness Check Using Raw Stock Returns",
+  dep.var.labels = "Future Stock Returns",
+  column.labels = c(
+    "Industry FE",
+    "Firm FE"
+  ),
+  coef.rename = h3_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+\FloatBarrier
+
+\clearpage
+
+## Appendix 7: Identifier Matching Sensitivity (H3) {.unnumbered}
+
+To assess the sensitivity of H3 to identifier matching, we exclude observations involving ISS company identifiers linked to multiple GVKEYs or GVKEYs linked to multiple ISS company identifiers. Table 18 shows that the interaction term remains statistically insignificant after applying these restrictions.
+
+```{r display h3 identifier sensitivity, echo=FALSE, results='asis'}
+safe_stargazer(
+  h3_adj_ind_common,
+  h3_link_ind,
+  h3_return_interaction,
+  h3_link_firm,
+  type = "latex",
+  style = "stargazer",
+  title = "H3: Sensitivity to Identifier Matching",
+  dep.var.labels = "Market-Adjusted Returns",
+  column.labels = c(
+    "Original",
+    "Restricted",
+    "Original",
+    "Restricted"
+  ),
+  coef.rename = h3_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+
+\FloatBarrier
+
+\clearpage
+
+## Appendix 8: Supplementary Analysis Using Future ROA (H3) {.unnumbered}
+
+We use future ROA as an alternative outcome to examine whether independent board refreshment moderates the relationship between prior tenure and subsequent operating profitability. Table 19 and Figure 8 provide insufficient evidence of a statistically significant interaction under either FE specification.
+
+```{r display h3 roa table, echo=FALSE, results='asis'}
+safe_stargazer(
+  h3_roa_ind_common,
+  h3_roa_interaction,
+  type = "latex",
+  style = "stargazer",
+  title = "H3: Independent Board Refreshment and Future ROA",
+  dep.var.labels = "Future ROA",
+  column.labels = c(
+    "Industry FE",
+    "Firm FE"
+  ),
+  coef.rename = h3_labels,
+  font.size = "footnotesize",
+  digits = 6,
+  no.space = FALSE
+)
+```
+\FloatBarrier
+
+\clearpage
+
+\noindent\textbf{Appendix 8 (continued): Supplementary Analysis Using Future ROA (H3)}
+
+```{r display h3 roa, echo = FALSE, fig.width = 8, fig.height = 5, out.width = "100%", fig.align = "center", fig.pos = "H", fig.cap = "Marginal association between independent board refreshment and future ROA"}
+h3_roa_plot
+```
+
+\FloatBarrier
